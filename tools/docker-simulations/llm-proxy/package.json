@@ -1,0 +1,5 @@
+{
+  "name": "@tutti-os/sim-llm-proxy",
+  "private": true,
+  "type": "module"
+}

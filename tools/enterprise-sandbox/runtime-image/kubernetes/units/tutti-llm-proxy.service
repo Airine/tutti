@@ -1,0 +1,23 @@
+[Unit]
+Description=Tutti Assignment development LLM proxy fixture
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sandbox
+Group=sandbox
+Environment=ASSIGNMENT_ID=assignment-local-demo
+Environment=PORT=8085
+Environment=LLM_RESPONSES_MODELS=gpt-5.5
+Environment=LLM_MESSAGES_MODELS=claude-sonnet-4-5
+EnvironmentFile=/run/tutti-secrets/llm.env
+ExecStart=/opt/tutti/node/bin/node /opt/tutti/llm-proxy/server.mjs
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

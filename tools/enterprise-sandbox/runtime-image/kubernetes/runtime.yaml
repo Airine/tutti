@@ -1,0 +1,453 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tutti-assignment-local-demo-runtime
+  labels:
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+  annotations:
+    tutti.singularity-x.ai/isolation-evidence: development-emulation-only
+    tutti.singularity-x.ai/profile: development-emulation
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: tutti-assignment-local-demo-runtime
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: tutti-assignment-local-demo-runtime
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-artifact-ingress-from-assignment-vm
+  namespace: tutti-assignment-local-demo-runtime
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: assignment-runtime-artifacts
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              vm.kubevirt.io/name: assignment-local-demo-runtime
+      ports:
+        - protocol: TCP
+          port: 8088
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-assignment-vm-bootstrap-egress
+  namespace: tutti-assignment-local-demo-runtime
+spec:
+  podSelector:
+    matchLabels:
+      vm.kubevirt.io/name: assignment-local-demo-runtime
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: assignment-runtime-artifacts
+      ports:
+        - protocol: TCP
+          port: 8088
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.0.2.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 198.51.100.0/24
+              - 203.0.113.0/24
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+    - to:
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - ::1/128
+              - 2001:db8::/32
+              - fc00::/7
+              - fe80::/10
+              - ff00::/8
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-to-assignment-vm
+  namespace: tutti-assignment-local-demo-runtime
+spec:
+  podSelector:
+    matchLabels:
+      vm.kubevirt.io/name: assignment-local-demo-runtime
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tutti-sandbox-v1
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - protocol: TCP
+          port: 4545
+        - protocol: TCP
+          port: 8082
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: assignment-state
+  namespace: tutti-assignment-local-demo-runtime
+  labels:
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+    tutti.singularity-x.ai/storage-role: state
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: assignment-workspace
+  namespace: tutti-assignment-local-demo-runtime
+  labels:
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+    tutti.singularity-x.ai/storage-role: workspace
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 24Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: assignment-runtime-artifacts
+  namespace: tutti-assignment-local-demo-runtime
+  labels:
+    app.kubernetes.io/name: assignment-runtime-artifacts
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: assignment-runtime-artifacts
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: assignment-runtime-artifacts
+        app.kubernetes.io/part-of: tutti-enterprise-sandbox
+        tutti.singularity-x.ai/assignment: assignment-local-demo
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: artifacts
+          image: tutti-assignment-runtime-artifacts:arm64-dev-v1
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8088
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65534
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: assignment-runtime-artifacts
+  namespace: tutti-assignment-local-demo-runtime
+spec:
+  selector:
+    app.kubernetes.io/name: assignment-runtime-artifacts
+  ports:
+    - name: http
+      port: 8088
+      targetPort: 8088
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: assignment-runtime
+  namespace: tutti-assignment-local-demo-runtime
+spec:
+  selector:
+    vm.kubevirt.io/name: assignment-local-demo-runtime
+  ports:
+    - name: tuttid
+      port: 4545
+      targetPort: 4545
+    - name: runner
+      port: 8082
+      targetPort: 8082
+    - name: preview-fixture
+      port: 4173
+      targetPort: 4173
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: arm64-emulation-cpu-hook
+  namespace: tutti-assignment-local-demo-runtime
+  annotations:
+    tutti.singularity-x.ai/profile: development-emulation
+data:
+  onDefineDomain.py: |
+    #!/usr/bin/env python3
+    import argparse
+    import sys
+    import xml.etree.ElementTree as ET
+
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--domain", required=True)
+    parser.add_argument("--vmi")
+    arguments, _ = parser.parse_known_args()
+
+    domain = ET.fromstring(arguments.domain)
+    cpu = domain.find("cpu")
+    if cpu is None:
+        raise RuntimeError("KubeVirt domain XML has no CPU element")
+
+    cpu.attrib.clear()
+    cpu.set("mode", "custom")
+    cpu.set("match", "exact")
+    for existing_model in cpu.findall("model"):
+        cpu.remove(existing_model)
+    model = ET.Element("model", {"fallback": "forbid"})
+    model.text = "max"
+    cpu.insert(0, model)
+
+    sys.stdout.write(ET.tostring(domain, encoding="unicode"))
+---
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: assignment-local-demo-runtime
+  namespace: tutti-assignment-local-demo-runtime
+  labels:
+    app.kubernetes.io/component: assignment-vm
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+  annotations:
+    tutti.singularity-x.ai/isolation-evidence: development-emulation-only
+    tutti.singularity-x.ai/profile: development-emulation
+spec:
+  runStrategy: Halted
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: assignment-vm
+        app.kubernetes.io/part-of: tutti-enterprise-sandbox
+        tutti.singularity-x.ai/assignment: assignment-local-demo
+      annotations:
+        hooks.kubevirt.io/hookSidecars: >-
+          [{"args":["--version","v1alpha2"],"configMap":{"name":"arm64-emulation-cpu-hook","key":"onDefineDomain.py","hookPath":"/usr/bin/onDefineDomain"}}]
+    spec:
+      architecture: arm64
+      domain:
+        cpu:
+          cores: 4
+        devices:
+          autoattachGraphicsDevice: false
+          autoattachMemBalloon: false
+          autoattachPodInterface: false
+          autoattachSerialConsole: true
+          disks:
+            - name: root
+              disk:
+                bus: virtio
+            - name: cloud-init
+              disk:
+                bus: virtio
+            - name: bootstrap
+              serial: TUTTIBOOTSTRAP
+              disk:
+                bus: virtio
+            - name: identity
+              serial: TUTTIIDENTITY
+              disk:
+                bus: virtio
+            - name: runner-mtls
+              serial: TUTTIMTLS
+              disk:
+                bus: virtio
+            - name: state
+              serial: TUTTISTATE
+              disk:
+                bus: virtio
+            - name: workspace
+              serial: TUTTIWORKSPACE
+              disk:
+                bus: virtio
+          interfaces:
+            - name: default
+              masquerade: {}
+              ports:
+                - name: tuttid
+                  port: 4545
+                - name: runner
+                  port: 8082
+                - name: runner-mtls
+                  port: 8443
+                - name: preview
+                  port: 4173
+          rng: {}
+        firmware:
+          bootloader:
+            efi:
+              secureBoot: false
+        machine:
+          type: virt
+        resources:
+          requests:
+            cpu: "2"
+            memory: 4Gi
+          limits:
+            cpu: "4"
+            memory: 8Gi
+      hostname: assignment-local-demo
+      networks:
+        - name: default
+          pod: {}
+      terminationGracePeriodSeconds: 90
+      volumes:
+        - name: root
+          containerDisk:
+            image: quay.io/containerdisks/ubuntu@sha256:56738e1ed88e62b3c9a5d70fbc2486931587c540fa34cc7427408453ca1e3101
+            imagePullPolicy: IfNotPresent
+        - name: cloud-init
+          cloudInitNoCloud:
+            userData: |
+              #cloud-config
+              package_update: true
+              packages:
+                - acl
+                - ca-certificates
+                - curl
+                - dbus-user-session
+                - e2fsprogs
+                - fuse-overlayfs
+                - git
+                - iptables
+                - slirp4netns
+                - uidmap
+              users:
+                - default
+                - name: sandbox
+                  uid: 2000
+                  groups: [users]
+                  lock_passwd: true
+                  shell: /bin/bash
+              write_files:
+                - path: /etc/sysctl.d/90-tutti-rootless.conf
+                  permissions: "0644"
+                  content: |
+                    kernel.unprivileged_userns_clone=1
+                    net.ipv4.ping_group_range=0 2147483647
+                - path: /etc/subuid
+                  append: true
+                  permissions: "0644"
+                  content: |
+                    sandbox:100000:65536
+                - path: /etc/subgid
+                  append: true
+                  permissions: "0644"
+                  content: |
+                    sandbox:100000:65536
+              runcmd:
+                - [sysctl, --system]
+                - [bash, -c, "for attempt in $(seq 1 180); do test -b /dev/disk/by-id/virtio-TUTTIBOOTSTRAP && break; sleep 1; done; test -b /dev/disk/by-id/virtio-TUTTIBOOTSTRAP"]
+                - [mkdir, -p, /mnt/tutti-bootstrap]
+                - [mount, -o, ro,nosuid,nodev,noexec, /dev/disk/by-id/virtio-TUTTIBOOTSTRAP, /mnt/tutti-bootstrap]
+                - [bash, /mnt/tutti-bootstrap/bootstrap.sh]
+        - name: bootstrap
+          configMap:
+            name: assignment-vm-bootstrap
+        - name: identity
+          secret:
+            secretName: assignment-runtime-identity
+        - name: runner-mtls
+          secret:
+            secretName: assignment-runner-mtls
+        - name: state
+          persistentVolumeClaim:
+            claimName: assignment-state
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: assignment-workspace

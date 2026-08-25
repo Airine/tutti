@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docker-engine
+  namespace: tutti-sandbox-v1
+spec:
+  template:
+    spec:
+      containers:
+        - name: docker-engine
+          volumeMounts:
+            - name: workspace
+              mountPath: /assignment/workspace
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: tuttid-full-workspace

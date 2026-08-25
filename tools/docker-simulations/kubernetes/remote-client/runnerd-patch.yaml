@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: runnerd
+  namespace: tutti-sandbox-v1
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: runnerd
+          env:
+            - name: WORKSPACE_HOST_PATH
+              value: /assignment/workspace
+            - name: TUTTI_AGENT_RUNTIME_IMAGE
+              value: tutti-sim-agent-runtime:orb-v1
+            - name: LLM_PROXY_URL
+              value: http://llm-proxy:8085
+            - name: LLM_TOKEN_EXCHANGE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: llm-token-exchange-token
+            - name: PREVIEW_TARGET_HOST
+              value: preview-fixture
+            - name: MTLS_PORT
+              value: "8443"
+            - name: MTLS_CA_FILE
+              value: /run/tutti-runner-mtls/ca.pem
+            - name: MTLS_CERT_FILE
+              value: /run/tutti-runner-mtls/server-cert.pem
+            - name: MTLS_KEY_FILE
+              value: /run/tutti-runner-mtls/server-key.pem
+          ports:
+            - name: mtls
+              containerPort: 8443
+          volumeMounts:
+            - name: runner-mtls
+              mountPath: /run/tutti-runner-mtls
+              readOnly: true
+      volumes:
+        - name: runner-mtls
+          secret:
+            secretName: tutti-runner-mtls
+            defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: runnerd
+  namespace: tutti-sandbox-v1
+spec:
+  ports:
+    - name: http
+      port: 8082
+      targetPort: http
+    - name: mtls
+      port: 8443
+      targetPort: mtls

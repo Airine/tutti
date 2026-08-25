@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: tutti-sandbox-v1
+spec:
+  template:
+    spec:
+      containers:
+        - name: gateway
+          env:
+            - name: OIDC_CLIENT_ID
+              value: tutti-enterprise-local
+            - name: OIDC_ISSUER
+              value: https://router.singularity-x.ai/tutti-sandbox/oidc
+            - name: OIDC_JWKS_URL
+              value: http://oidc:8081/.well-known/jwks.json
+            - name: ASSIGNMENT_OIDC_SUBJECT
+              value: intern-local
+            - name: MINIMUM_CLIENT_VERSION
+              value: 0.0.0
+            - name: PUBLIC_BASE_URL
+              value: https://router.singularity-x.ai/tutti-sandbox/gateway
+            - name: SESSION_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: session-cookie-secret
+            - name: TUTTID_PROTOCOL
+              value: daemon
+            - name: TUTTID_URL
+              value: http://tuttid-full:4545
+            - name: TERMINAL_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: runner-token
+            - name: TERMINAL_RUNNER_URL
+              value: http://runnerd:8082
+            - name: PREVIEW_RUNNER_URL
+              value: http://runnerd:8082
+            - name: PREVIEW_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: runner-token
+            - name: PREVIEW_TICKET_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: session-cookie-secret

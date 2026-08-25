@@ -1,0 +1,23 @@
+[Unit]
+Description=Tutti fixed Assignment daemon
+After=tutti-workspace-init.service tutti-runnerd.service
+Requires=tutti-workspace-init.service tutti-runnerd.service
+
+[Service]
+Type=simple
+User=sandbox
+Group=sandbox
+EnvironmentFile=/etc/tutti/tuttid.env
+EnvironmentFile=/run/tutti-secrets/tuttid.env
+ExecStart=/opt/tutti/bin/tuttid
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/state /workspace
+TasksMax=1024
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

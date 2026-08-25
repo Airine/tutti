@@ -1,0 +1,796 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: docker-engine-data
+  namespace: tutti-sandbox-v1
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: docker-engine
+  namespace: tutti-sandbox-v1
+spec:
+  selector:
+    app.kubernetes.io/name: docker-engine
+  ports:
+    - name: docker
+      port: 2375
+      targetPort: docker
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docker-engine
+  namespace: tutti-sandbox-v1
+  annotations:
+    tutti.dev/security-boundary: "non-production-privileged-dind"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docker-engine
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docker-engine
+        app.kubernetes.io/part-of: tutti-sandbox-v1
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: docker-engine
+          image: docker:29-dind@sha256:bfec1f5159c63a81ca6fdedbd81404d2c0e16378ed0feec3bb3fbf3998847659
+          args:
+            - --host=tcp://0.0.0.0:2375
+            - --tls=false
+          env:
+            - name: DOCKER_TLS_CERTDIR
+              value: ""
+            - name: HTTP_PROXY
+              value: http://proxy.orb.internal:8305
+            - name: HTTPS_PROXY
+              value: http://proxy.orb.internal:8305
+            - name: NO_PROXY
+              value: localhost,127.0.0.1,.tutti-sandbox-v1.svc,.svc
+          securityContext:
+            privileged: true
+          ports:
+            - name: docker
+              containerPort: 2375
+          readinessProbe:
+            exec:
+              command: ["docker", "info"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            exec:
+              command: ["docker", "info"]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/docker
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: docker-engine-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: runnerd
+  namespace: tutti-sandbox-v1
+spec:
+  selector:
+    app.kubernetes.io/name: runnerd
+  ports:
+    - name: http
+      port: 8082
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: runnerd
+  namespace: tutti-sandbox-v1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: runnerd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: runnerd
+        app.kubernetes.io/part-of: tutti-sandbox-v1
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: runnerd
+          image: tutti-sim-runnerd:orb-v1
+          imagePullPolicy: Never
+          env:
+            - name: ASSIGNMENT_ID
+              value: assignment-local-demo
+            - name: DOCKER_HOST
+              value: tcp://docker-engine:2375
+            - name: FIXTURE_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: runner-token
+            - name: PREVIEW_TARGET_HOST
+              value: preview-fixture
+          ports:
+            - name: http
+              containerPort: 8082
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tuttid-fixture
+  namespace: tutti-sandbox-v1
+spec:
+  selector:
+    app.kubernetes.io/name: tuttid-fixture
+  ports:
+    - name: http
+      port: 8086
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tuttid-fixture
+  namespace: tutti-sandbox-v1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tuttid-fixture
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tuttid-fixture
+        app.kubernetes.io/part-of: tutti-sandbox-v1
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: tuttid-fixture
+          image: tutti-sim-tuttid-fixture:orb-v1
+          imagePullPolicy: Never
+          env:
+            - name: ASSIGNMENT_ID
+              value: assignment-local-demo
+            - name: FIXTURE_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: tuttid-token
+          ports:
+            - name: http
+              containerPort: 8086
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              cpu: 250m
+              memory: 192Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-proxy
+  namespace: tutti-sandbox-v1
+spec:
+  selector:
+    app.kubernetes.io/name: llm-proxy
+  ports:
+    - name: http
+      port: 8085
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-proxy
+  namespace: tutti-sandbox-v1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llm-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llm-proxy
+        app.kubernetes.io/part-of: tutti-sandbox-v1
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: llm-proxy
+          image: tutti-sim-llm-proxy:orb-v1
+          imagePullPolicy: Never
+          env:
+            - name: ASSIGNMENT_ID
+              value: assignment-local-demo
+            - name: LLM_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: llm-token-secret
+            - name: LLM_TOKEN_EXCHANGE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: llm-token-exchange-token
+          ports:
+            - name: http
+              containerPort: 8085
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              cpu: 250m
+              memory: 192Mi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gitlab-repos
+  namespace: tutti-sandbox-v1
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab-broker
+  namespace: tutti-sandbox-v1
+spec:
+  selector:
+    app.kubernetes.io/name: gitlab-broker
+  ports:
+    - name: http
+      port: 8083
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitlab-broker
+  namespace: tutti-sandbox-v1
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitlab-broker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitlab-broker
+        app.kubernetes.io/part-of: tutti-sandbox-v1
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: gitlab-broker
+          image: tutti-sim-gitlab-broker:orb-v1
+          imagePullPolicy: Never
+          env:
+            - name: ASSIGNMENT_ID
+              value: assignment-local-demo
+            - name: FIXTURE_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: gitlab-broker-token
+            - name: REPOSITORY_ROOT
+              value: /repos
+            - name: SANDBOX_USER_SLUG
+              value: intern-local
+          ports:
+            - name: http
+              containerPort: 8083
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          volumeMounts:
+            - name: repos
+              mountPath: /repos
+      volumes:
+        - name: repos
+          persistentVolumeClaim:
+            claimName: gitlab-repos
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hsm-tokens
+  namespace: tutti-sandbox-v1
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hsm
+  namespace: tutti-sandbox-v1
+spec:
+  selector:
+    app.kubernetes.io/name: hsm
+  ports:
+    - name: http
+      port: 8084
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hsm
+  namespace: tutti-sandbox-v1
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hsm
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hsm
+        app.kubernetes.io/part-of: tutti-sandbox-v1
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: hsm
+          image: tutti-sim-hsm:orb-v1
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8084
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          volumeMounts:
+            - name: tokens
+              mountPath: /var/lib/softhsm/tokens
+      volumes:
+        - name: tokens
+          persistentVolumeClaim:
+            claimName: hsm-tokens
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: control-plane-data
+  namespace: tutti-sandbox-v1
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-plane
+  namespace: tutti-sandbox-v1
+spec:
+  selector:
+    app.kubernetes.io/name: control-plane
+  ports:
+    - name: http
+      port: 8087
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-plane
+  namespace: tutti-sandbox-v1
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: control-plane
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: control-plane
+        app.kubernetes.io/part-of: tutti-sandbox-v1
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: control-plane
+          image: tutti-sim-control-plane:orb-v1
+          imagePullPolicy: Never
+          env:
+            - name: ADMIN_SUBJECT
+              value: manager-local
+            - name: CONTROL_PLANE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: control-plane-token
+            - name: DATABASE_PATH
+              value: /data/control-plane.sqlite
+            - name: USER_SUBJECT
+              value: intern-local
+          ports:
+            - name: http
+              containerPort: 8087
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: control-plane-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oidc
+  namespace: tutti-sandbox-v1
+spec:
+  selector:
+    app.kubernetes.io/name: oidc
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oidc
+  namespace: tutti-sandbox-v1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oidc
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: oidc
+        app.kubernetes.io/part-of: tutti-sandbox-v1
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: oidc
+          image: tutti-sim-oidc:orb-v1
+          imagePullPolicy: Never
+          env:
+            - name: CLIENT_ID
+              value: tutti-enterprise-local
+            - name: ISSUER
+              value: http://localhost:8081
+            - name: REDIRECT_URIS
+              value: tutti-enterprise://callback
+          ports:
+            - name: http
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /.well-known/openid-configuration
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /.well-known/openid-configuration
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              cpu: 250m
+              memory: 192Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: tutti-sandbox-v1
+spec:
+  selector:
+    app.kubernetes.io/name: gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: tutti-sandbox-v1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gateway
+        app.kubernetes.io/part-of: tutti-sandbox-v1
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: gateway
+          image: tutti-sim-gateway:orb-v1
+          imagePullPolicy: Never
+          env:
+            - name: CONTROL_PLANE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: control-plane-token
+            - name: CONTROL_PLANE_URL
+              value: http://control-plane:8087
+            - name: FIXTURE_ADMIN_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: gateway-admin-bearer
+            - name: FIXTURE_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: gateway-user-bearer
+            - name: GITLAB_BROKER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: gitlab-broker-token
+            - name: GITLAB_BROKER_URL
+              value: http://gitlab-broker:8083
+            - name: JUICEFS_URL
+              value: http://juicefs-gateway:9002
+            - name: LLM_PROXY_URL
+              value: http://llm-proxy:8085
+            - name: LLM_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: llm-token-secret
+            - name: OIDC_ISSUER
+              value: http://localhost:8081
+            - name: PREVIEW_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: runner-token
+            - name: PREVIEW_RUNNER_URL
+              value: http://runnerd:8082
+            - name: PREVIEW_TICKET_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: session-cookie-secret
+            - name: PUBLIC_PORT
+              value: "8080"
+            - name: RUNNERD_URL
+              value: http://runnerd:8082
+            - name: TUTTID_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: tuttid-token
+            - name: TUTTID_URL
+              value: http://tuttid-fixture:8086
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi

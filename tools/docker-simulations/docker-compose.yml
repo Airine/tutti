@@ -1,0 +1,269 @@
+services:
+  oidc:
+    build: ./oidc
+    container_name: tutti-sim-oidc
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      - ISSUER=http://localhost:8081
+      - CLIENT_ID=tutti-enterprise-local
+      - REDIRECT_URIS=tutti-enterprise://callback
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "-qO-",
+          "http://localhost:8081/.well-known/openid-configuration",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  minio:
+    image: minio/minio:RELEASE.2025-01-20T14-49-07Z@sha256:ed9be66eb5f2636c18289c34c3b725ddf57815f2777c77b5938543b78a44f144
+    container_name: tutti-sim-minio
+    command: server /data --console-address ":9001"
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    environment:
+      MINIO_ROOT_USER: tutti-sim-access-key
+      MINIO_ROOT_PASSWORD: tutti-sim-secret-key
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  juicefs-init:
+    image: juicedata/mount:ce-v1.2.1@sha256:834629da5b89b0ca8672e292fb99b25b0d399ad7915b3717973b4ef145e63530
+    container_name: tutti-sim-juicefs-init
+    depends_on:
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ACCESS_KEY: tutti-sim-access-key
+      SECRET_KEY: tutti-sim-secret-key
+    entrypoint: ["juicefs"]
+    command:
+      - format
+      - --force
+      - --storage
+      - minio
+      - --bucket
+      - http://minio:9000/tutti-sim-jfs
+      - redis://redis:6379/0
+      - tutti-sim-jfs
+
+  redis:
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    container_name: tutti-sim-redis
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 1s
+      retries: 10
+
+  juicefs-gateway:
+    image: juicedata/mount:ce-v1.2.1@sha256:834629da5b89b0ca8672e292fb99b25b0d399ad7915b3717973b4ef145e63530
+    container_name: tutti-sim-juicefs-gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+      juicefs-init:
+        condition: service_completed_successfully
+    environment:
+      ACCESS_KEY: tutti-sim-access-key
+      SECRET_KEY: tutti-sim-secret-key
+      MINIO_ROOT_USER: tutti-sim-gateway-user
+      MINIO_ROOT_PASSWORD: tutti-sim-gateway-password
+    entrypoint: ["juicefs"]
+    command:
+      - gateway
+      - redis://redis:6379/0
+      - 0.0.0.0:9002
+      - --storage
+      - minio
+      - --bucket
+      - http://minio:9000/tutti-sim-jfs
+      - --cache-size
+      - "64"
+      - --buffer-size
+      - "32"
+    ports:
+      - "127.0.0.1:9002:9002"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9002/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  runnerd:
+    build: ./runnerd
+    container_name: tutti-sim-runnerd
+    ports:
+      - "127.0.0.1:8082:8082"
+    environment:
+      - ASSIGNMENT_ID=assignment-local-demo
+      - FIXTURE_BEARER_TOKEN=fixture-runner-token
+      - PREVIEW_TARGET_HOST=preview-fixture
+    depends_on:
+      preview-fixture:
+        condition: service_healthy
+    # Non-production fixture only: mounting the host Docker socket is
+    # equivalent to host-root access and is never an assignment boundary.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  tuttid-fixture:
+    build: ./tuttid-fixture
+    container_name: tutti-sim-tuttid-fixture
+    environment:
+      - ASSIGNMENT_ID=assignment-local-demo
+      - FIXTURE_BEARER_TOKEN=fixture-tuttid-token
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8086/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  control-plane:
+    build: ./control-plane
+    container_name: tutti-sim-control-plane
+    environment:
+      - ADMIN_SUBJECT=manager-local
+      - CONTROL_PLANE_TOKEN=fixture-control-plane-token
+      - DATABASE_PATH=/data/control-plane.sqlite
+      - USER_SUBJECT=intern-local
+    volumes:
+      - control-plane-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8087/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  llm-proxy:
+    build: ./llm-proxy
+    container_name: tutti-sim-llm-proxy
+    ports:
+      - "127.0.0.1:8085:8085"
+    environment:
+      - ASSIGNMENT_ID=assignment-local-demo
+      - LLM_TOKEN_SECRET=fixture-llm-token-secret-32-bytes
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8085/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  gitlab-broker:
+    build: ./gitlab-broker
+    container_name: tutti-sim-gitlab-broker
+    ports:
+      - "127.0.0.1:8083:8083"
+    volumes:
+      - gitlab-repos:/repos
+    environment:
+      - ASSIGNMENT_ID=assignment-local-demo
+      - FIXTURE_BEARER_TOKEN=fixture-gitlab-broker-token
+      - REPOSITORY_ROOT=/repos
+      - SANDBOX_USER_SLUG=intern-local
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8083/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  hsm:
+    build: ./hsm
+    container_name: tutti-sim-hsm
+    ports:
+      - "127.0.0.1:8084:8084"
+    volumes:
+      - hsm-tokens:/var/lib/softhsm/tokens
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8084/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  preview-fixture:
+    build: ./preview-fixture
+    container_name: tutti-sim-preview-fixture
+    environment:
+      - PORT=4173
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4173/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  gateway:
+    build: ./gateway
+    container_name: tutti-sim-gateway
+    ports:
+      - "127.0.0.1:${TUTTI_SIM_GATEWAY_PORT:-8080}:8080"
+    environment:
+      - FIXTURE_BEARER_TOKEN=fixture
+      - FIXTURE_ADMIN_BEARER_TOKEN=fixture-admin-token
+      - GITLAB_BROKER_TOKEN=fixture-gitlab-broker-token
+      - OIDC_ISSUER=http://localhost:8081
+      - RUNNERD_URL=http://runnerd:8082
+      - GITLAB_BROKER_URL=http://gitlab-broker:8083
+      - JUICEFS_URL=http://juicefs-gateway:9002
+      - LLM_PROXY_URL=http://llm-proxy:8085
+      - LLM_TOKEN_SECRET=fixture-llm-token-secret-32-bytes
+      - PREVIEW_RUNNER_URL=http://runnerd:8082
+      - PREVIEW_RUNNER_TOKEN=fixture-runner-token
+      - PREVIEW_TICKET_SECRET=fixture-preview-ticket-secret-32-bytes
+      - PUBLIC_PORT=${TUTTI_SIM_GATEWAY_PORT:-8080}
+      - CONTROL_PLANE_TOKEN=fixture-control-plane-token
+      - CONTROL_PLANE_URL=http://control-plane:8087
+      - TUTTID_TOKEN=fixture-tuttid-token
+      - TUTTID_URL=http://tuttid-fixture:8086
+    depends_on:
+      oidc:
+        condition: service_healthy
+      runnerd:
+        condition: service_healthy
+      tuttid-fixture:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+      gitlab-broker:
+        condition: service_healthy
+      llm-proxy:
+        condition: service_healthy
+      preview-fixture:
+        condition: service_healthy
+      juicefs-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  minio-data:
+  redis-data:
+  gitlab-repos:
+  hsm-tokens:
+  control-plane-data:
+
+networks:
+  default:
+    name: tutti-sim

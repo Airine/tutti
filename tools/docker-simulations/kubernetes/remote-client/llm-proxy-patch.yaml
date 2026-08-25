@@ -1,0 +1,15 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-proxy
+  namespace: tutti-sandbox-v1
+spec:
+  template:
+    spec:
+      containers:
+        - name: llm-proxy
+          env:
+            - name: LLM_RESPONSES_MODELS
+              value: gpt-5.5
+            - name: LLM_MESSAGES_MODELS
+              value: claude-sonnet-4-5
