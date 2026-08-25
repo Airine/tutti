@@ -1,0 +1,173 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: tutti-sandbox-new-api-token-exchange
+  namespace: enterprise-llm-proxy
+  labels:
+    app.kubernetes.io/name: tutti-sandbox-new-api-token-exchange
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: tutti-sandbox-new-api-token-exchange
+  ports:
+    - name: mtls
+      port: 8443
+      targetPort: mtls
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tutti-sandbox-new-api-token-exchange
+  namespace: enterprise-llm-proxy
+  labels:
+    app.kubernetes.io/name: tutti-sandbox-new-api-token-exchange
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tutti-sandbox-new-api-token-exchange
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tutti-sandbox-new-api-token-exchange
+        app.kubernetes.io/part-of: tutti-enterprise-sandbox
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: exchange
+          image: tutti-sandbox-new-api-token-exchange:orb-v1
+          imagePullPolicy: Never
+          env:
+            - name: DATABASE_URL_FILE
+              value: /run/exchange-database/database-url
+            - name: DATABASE_SSL_ROOT_CERT
+              value: /run/new-api-postgresql-ca/ca.crt
+            - name: TLS_CERT_FILE
+              value: /run/exchange-mtls/server-cert.pem
+            - name: TLS_KEY_FILE
+              value: /run/exchange-mtls/server-key.pem
+            - name: TLS_CLIENT_CA_FILE
+              value: /run/exchange-mtls/ca.pem
+          ports:
+            - name: health
+              containerPort: 8080
+              protocol: TCP
+            - name: mtls
+              containerPort: 8443
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 192Mi
+          volumeMounts:
+            - name: exchange-database
+              mountPath: /run/exchange-database
+              readOnly: true
+            - name: exchange-mtls
+              mountPath: /run/exchange-mtls
+              readOnly: true
+            - name: new-api-postgresql-ca
+              mountPath: /run/new-api-postgresql-ca
+              readOnly: true
+      volumes:
+        - name: exchange-database
+          secret:
+            secretName: tutti-sandbox-new-api-exchange-database
+            defaultMode: 288
+        - name: exchange-mtls
+          secret:
+            secretName: tutti-sandbox-new-api-exchange-mtls
+            defaultMode: 288
+        - name: new-api-postgresql-ca
+          secret:
+            secretName: api-postgresql-ca
+            defaultMode: 292
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tutti-sandbox-new-api-token-exchange
+  namespace: enterprise-llm-proxy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tutti-sandbox-new-api-token-exchange
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tutti-sandbox-v1
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: llm-proxy
+      ports:
+        - protocol: TCP
+          port: 8443
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: tutti.singularity-x.ai/assignment
+                operator: Exists
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: assignment-vm
+      ports:
+        - protocol: TCP
+          port: 8443
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: enterprise-llm-proxy
+          podSelector:
+            matchLabels:
+              cnpg.io/cluster: api-postgresql
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

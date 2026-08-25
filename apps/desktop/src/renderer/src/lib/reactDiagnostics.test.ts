@@ -2,8 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createReactRootErrorLogger,
-  createRenderStormTracker
+  createRenderStormTracker,
+  resolveRendererDiagnosticConsole
 } from "./reactDiagnostics.ts";
+
+test("remote renderer diagnostics discard raw console payloads", () => {
+  const calls: unknown[] = [];
+  const fallback = {
+    error: (...args: unknown[]) => calls.push(args),
+    groupCollapsed: (...args: unknown[]) => calls.push(args),
+    groupEnd: (...args: unknown[]) => calls.push(args),
+    info: (...args: unknown[]) => calls.push(args),
+    warn: (...args: unknown[]) => calls.push(args)
+  };
+  const remote = resolveRendererDiagnosticConsole("remote", fallback);
+  remote.groupCollapsed("CANARY remote secret");
+  remote.error(new Error("CANARY remote stack"));
+  remote.info("CANARY remote path");
+  remote.warn("CANARY remote warning");
+  remote.groupEnd();
+  assert.deepEqual(calls, []);
+  assert.equal(resolveRendererDiagnosticConsole("local", fallback), fallback);
+});
 
 test("react root error logger prints crash diagnostics without filtering by message", () => {
   const calls: Array<{ method: string; args: unknown[] }> = [];

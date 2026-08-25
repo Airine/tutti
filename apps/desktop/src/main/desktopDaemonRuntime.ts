@@ -1,22 +1,15 @@
-import {
-  createTuttidClient,
-  type TuttidClient
-} from "@tutti-os/client-tuttid-ts";
-import {
-  createTuttidManager,
-  type TuttidManager
-} from "./daemon/tuttidManager";
+import { createTuttidClient } from "@tutti-os/client-tuttid-ts";
+import { createTuttidManager } from "./daemon/tuttidManager";
 import { createDesktopDaemonFetch } from "./transport/fetch";
 import {
+  resolveDesktopBusinessEventStreamUrl,
+  resolveDesktopDaemonBaseUrl,
   resolveDesktopDaemonEndpoint,
-  type DesktopDaemonEndpoint
+  resolveDesktopTerminalStreamUrl
 } from "./transport/paths";
+import type { DesktopLocalBackendRuntime } from "./desktopBackendRuntime.ts";
 
-export interface DesktopDaemonRuntime {
-  daemonEndpoint: DesktopDaemonEndpoint;
-  tuttid: TuttidManager;
-  tuttidClient: TuttidClient;
-}
+export type DesktopDaemonRuntime = DesktopLocalBackendRuntime;
 
 export function createDesktopDaemonRuntime(): DesktopDaemonRuntime {
   const daemonEndpoint = resolveDesktopDaemonEndpoint();
@@ -27,8 +20,32 @@ export function createDesktopDaemonRuntime(): DesktopDaemonRuntime {
   const tuttid = createTuttidManager(daemonEndpoint, tuttidClient);
 
   return {
+    mode: "local",
     daemonEndpoint,
     tuttid,
-    tuttidClient
+    tuttidClient,
+    getBackendConfig() {
+      return Promise.resolve({
+        accessToken: daemonEndpoint.accessToken,
+        baseUrl: resolveDesktopDaemonBaseUrl(daemonEndpoint),
+        mode: "local"
+      });
+    },
+    getBusinessEventStreamUrl() {
+      return Promise.resolve(
+        resolveDesktopBusinessEventStreamUrl(daemonEndpoint)
+      );
+    },
+    getTerminalStreamUrl(input) {
+      return Promise.resolve(
+        resolveDesktopTerminalStreamUrl(daemonEndpoint, input)
+      );
+    },
+    start() {
+      return tuttid.start();
+    },
+    stop() {
+      return tuttid.stop();
+    }
   };
 }

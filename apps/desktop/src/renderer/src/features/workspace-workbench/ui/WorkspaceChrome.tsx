@@ -90,6 +90,7 @@ import type {
   WorkspaceWallpaperDisplayMode,
   WorkspaceWallpaperId
 } from "../services/workspaceWallpaper";
+import { isWorkspaceWorkbenchLocalFeatureEnabled } from "../services/workspaceWorkbenchRuntimeAccess.ts";
 
 const MESSAGE_CENTER_SUMMARY_MESSAGE_LIMIT = 20;
 const MESSAGE_CENTER_SUMMARY_PREFETCH_ITEM_LIMIT = 12;
@@ -230,18 +231,31 @@ export function WorkspaceChrome({
       } as React.CSSProperties)
     : undefined;
   const [messageCenterOpen, setMessageCenterOpen] = useState(false);
+  const workbenchHostService = useWorkspaceWorkbenchHostService();
+  const { remoteCapabilities, runtimeMode } =
+    workbenchHostService.getRuntimeAccess();
+  const externalSessionImportEnabled = isWorkspaceWorkbenchLocalFeatureEnabled({
+    remoteCapabilities,
+    runtimeMode
+  });
   const [externalImportWizardProviders, setExternalImportWizardProviders] =
     useState<WorkspaceAgentProvider[] | undefined>(undefined);
   const [externalImportWizardOpen, setExternalImportWizardOpen] =
     useState(false);
   const openExternalAgentImport = useCallback(
     (providers?: WorkspaceAgentProvider[]) => {
+      if (!externalSessionImportEnabled) {
+        return;
+      }
       setExternalImportWizardProviders(providers);
       setExternalImportWizardOpen(true);
     },
-    []
+    [externalSessionImportEnabled]
   );
   useEffect(() => {
+    if (!externalSessionImportEnabled) {
+      return;
+    }
     const openImportWizard = (): void => {
       openExternalAgentImport();
     };
@@ -255,7 +269,7 @@ export function WorkspaceChrome({
         openImportWizard
       );
     };
-  }, [openExternalAgentImport]);
+  }, [externalSessionImportEnabled, openExternalAgentImport]);
 
   return (
     <>
@@ -316,16 +330,20 @@ export function WorkspaceChrome({
           <WorkspaceAccountMenu />
         </div>
       </header>
-      <ExternalAgentSessionImportPrompt
-        workspaceId={workspace.id}
-        onOpenImport={openExternalAgentImport}
-      />
-      <ExternalAgentSessionImportWizard
-        initialProviders={externalImportWizardProviders}
-        open={externalImportWizardOpen}
-        workspace={workspace}
-        onOpenChange={setExternalImportWizardOpen}
-      />
+      {externalSessionImportEnabled ? (
+        <>
+          <ExternalAgentSessionImportPrompt
+            workspaceId={workspace.id}
+            onOpenImport={openExternalAgentImport}
+          />
+          <ExternalAgentSessionImportWizard
+            initialProviders={externalImportWizardProviders}
+            open={externalImportWizardOpen}
+            workspace={workspace}
+            onOpenChange={setExternalImportWizardOpen}
+          />
+        </>
+      ) : null}
     </>
   );
 }
@@ -348,6 +366,8 @@ function WorkspaceAgentMessageCenterAction({
   const reporterService = useService(IReporterService);
   const notifications = useService(INotificationService);
   const workbenchHostService = useWorkspaceWorkbenchHostService();
+  const { remoteCapabilities, runtimeMode } =
+    workbenchHostService.getRuntimeAccess();
   const windowForegroundVisibility = useMemo(
     () =>
       createDocumentNotificationVisibilityState({
@@ -748,10 +768,18 @@ function WorkspaceAgentMessageCenterAction({
         launchWorkspaceFiles: requestWorkspaceFilesLaunch,
         launchGroupChat: requestGroupChatLaunch,
         openBrowserUrl: requestWorkspaceBrowserLaunch,
+        remoteCapabilities,
+        runtimeMode,
         workspaceId: workspace.id
       });
     },
-    [launchNode, workbenchHostService, workspace.id]
+    [
+      launchNode,
+      remoteCapabilities,
+      runtimeMode,
+      workbenchHostService,
+      workspace.id
+    ]
   );
   const closeMessageCenter = useCallback(() => {
     setOpen(false);

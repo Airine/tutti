@@ -36,8 +36,9 @@ const (
 )
 
 type ClaudeCodeSDKAdapter struct {
-	transport ProcessTransport
-	preparer  ProviderLaunchPreparer
+	transport       ProcessTransport
+	preparer        ProviderLaunchPreparer
+	commandResolver ProviderCommandResolver
 
 	mu          sync.Mutex
 	sessions    map[string]*claudeSDKAdapterSession
@@ -131,9 +132,17 @@ type claudeSDKLineReader struct {
 }
 
 func NewClaudeCodeSDKAdapter(transport ProcessTransport) *ClaudeCodeSDKAdapter {
+	return newClaudeCodeSDKAdapterWithCommandResolver(transport, nil)
+}
+
+func newClaudeCodeSDKAdapterWithCommandResolver(
+	transport ProcessTransport,
+	commandResolver ProviderCommandResolver,
+) *ClaudeCodeSDKAdapter {
 	return &ClaudeCodeSDKAdapter{
-		transport: transport,
-		sessions:  make(map[string]*claudeSDKAdapterSession),
+		transport:       transport,
+		commandResolver: commandResolver,
+		sessions:        make(map[string]*claudeSDKAdapterSession),
 	}
 }
 
@@ -152,10 +161,19 @@ func (a *ClaudeCodeSDKAdapter) Start(ctx context.Context, session Session) ([]ac
 	if a == nil || a.transport == nil {
 		return nil, ErrSessionDisconnected
 	}
+	resolved, err := resolveProviderCommand(
+		ctx,
+		a.commandResolver,
+		ProviderClaudeCode,
+		claudeSDKSidecarCommand(session.Env),
+	)
+	if err != nil {
+		return nil, err
+	}
 	restore := strings.TrimSpace(session.ProviderSessionID) != ""
 	providerSessionID := firstNonEmpty(strings.TrimSpace(session.ProviderSessionID), newID())
 	session.ProviderSessionID = providerSessionID
-	claudeMeta, err := buildClaudeCodeSessionMeta(session)
+	claudeMeta, err := buildClaudeCodeSessionMeta(session, true)
 	if err != nil {
 		return nil, err
 	}
@@ -164,8 +182,8 @@ func (a *ClaudeCodeSDKAdapter) Start(ctx context.Context, session Session) ([]ac
 		AgentSessionID: session.AgentSessionID,
 		RoomID:         session.RoomID,
 		CWD:            session.CWD,
-		Command:        claudeSDKSidecarCommand(session.Env),
-		Env:            claudeSDKSidecarEnv(session),
+		Command:        resolved.Command,
+		Env:            append(claudeSDKSidecarEnv(session), resolved.Env...),
 		DirectStart:    true,
 	})
 	if err != nil {
@@ -2303,7 +2321,10 @@ func claudeSDKRuntimeContext(session Session, adapterSession *claudeSDKAdapterSe
 			"goal",
 		},
 	}
-	if providerConfig := providerRuntimeConfig(session, session.Provider); len(providerConfig) > 0 {
+	// The SDK adapter is Local-only. Resolver-required controller composition
+	// always selects Claude's ACP adapter instead, so Local host discovery is
+	// preserved here for compatibility.
+	if providerConfig := providerRuntimeConfig(session, session.Provider, true); len(providerConfig) > 0 {
 		context["providerConfig"] = providerConfig
 	}
 	if len(liveState.availableCommands) > 0 {

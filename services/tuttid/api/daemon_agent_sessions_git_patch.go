@@ -13,6 +13,9 @@ func (api DaemonAPI) ResolveWorkspaceGitPatchSupport(ctx context.Context, reques
 			ServiceUnavailableErrorJSONResponse: agentSessionServiceUnavailableError(),
 		}, nil
 	}
+	if !validWorkspaceGitCWDContract(request.Params.Cwd) {
+		return writeResolveWorkspaceGitPatchSupportError(agentservice.ErrInvalidArgument), nil
+	}
 	result, err := api.AgentSessionService.ResolveGitPatchSupportForPath(ctx, string(request.WorkspaceID), request.Params.Cwd)
 	if err != nil {
 		return writeResolveWorkspaceGitPatchSupportError(err), nil
@@ -27,7 +30,7 @@ func (api DaemonAPI) ApplyWorkspaceGitPatch(ctx context.Context, request tuttige
 		}, nil
 	}
 	body := request.Body
-	if body == nil {
+	if body == nil || !validWorkspaceGitCWDContract(body.Cwd) {
 		return writeApplyWorkspaceGitPatchError(agentservice.ErrInvalidArgument), nil
 	}
 	target := agentservice.ApplyGitPatchTarget("")

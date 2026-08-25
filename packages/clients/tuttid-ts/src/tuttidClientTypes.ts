@@ -68,7 +68,14 @@ import type {
   IssueManagerTopic,
   IssueManagerTopicListResponse,
   ListAgentTargetsResponse,
+  ListManagedModelProviderModelsRequest,
   ListWorkspacesResponse,
+  ManagedModel,
+  ManagedModelProviderId,
+  ManagedModelProviderListResponse,
+  ManagedModelProviderModelsResponse,
+  ManagedModelProviderOperationResponse,
+  ManagedModelProviderResponse,
   CopyWorkspaceFileEntryRequest,
   MoveWorkspaceFileEntryRequest,
   RenameWorkspaceFileEntryRequest,
@@ -76,6 +83,7 @@ import type {
   PrepareWorkspaceAppUploadResponse,
   PreflightUploadWorkspaceFilesResponse,
   PutDesktopPreferencesRequest,
+  PutManagedModelProviderRequest,
   ImportWorkspaceAppRequest,
   ReplaceWorkspaceAppIconRequest,
   ReloadLocalWorkspaceAppRequest,
@@ -90,6 +98,7 @@ import type {
   UpdateWorkspaceAgentSessionVisibilityRequest,
   WorkspaceGitPatchRequest,
   WorkspaceGitPatchResponse,
+  WorkspaceGitDiffResponse,
   UpdateIssueManagerIssueRequest,
   UpdateIssueManagerTaskRequest,
   UpdateIssueManagerTopicRequest,
@@ -140,6 +149,12 @@ export type TuttidRequestOptions = Omit<
 
 export type TuttidTrackEvent = TrackEvent;
 export type TuttidTrackEventsRequest = TrackEventsRequest;
+export type TuttidManagedModelProviderModelsResponse = Omit<
+  ManagedModelProviderModelsResponse,
+  "models"
+> & {
+  models: ManagedModel[];
+};
 
 export interface TuttidClient {
   listAgentTargets(): Promise<ListAgentTargetsResponse>;
@@ -342,6 +357,27 @@ export interface TuttidClient {
     terminalID: string
   ): Promise<WorkspaceTerminalSnapshot>;
   getWorkspaceWorkbench(workspaceID: string): Promise<WorkbenchSnapshot>;
+  listManagedModelProviders(
+    workspaceID: string
+  ): Promise<ManagedModelProviderListResponse>;
+  listManagedModelProviderModels(
+    workspaceID: string,
+    providerID: ManagedModelProviderId,
+    request?: ListManagedModelProviderModelsRequest
+  ): Promise<TuttidManagedModelProviderModelsResponse>;
+  putManagedModelProvider(
+    workspaceID: string,
+    providerID: ManagedModelProviderId,
+    request: PutManagedModelProviderRequest
+  ): Promise<ManagedModelProviderResponse>;
+  deleteManagedModelProvider(
+    workspaceID: string,
+    providerID: ManagedModelProviderId
+  ): Promise<ManagedModelProviderOperationResponse>;
+  testManagedModelProvider(
+    workspaceID: string,
+    providerID: ManagedModelProviderId
+  ): Promise<ManagedModelProviderOperationResponse>;
   listWorkspaceApps(workspaceID: string): Promise<WorkspaceAppListResponse>;
   listWorkspaceAppReferences(
     workspaceID: string,
@@ -669,6 +705,7 @@ export interface TuttidClient {
     workspaceID: string,
     workingDirectory: string
   ): Promise<WorkspaceAgentSessionGitBranchesResponse>;
+  readWorkspaceGitDiff(workspaceID: string): Promise<WorkspaceGitDiffResponse>;
   resolveWorkspaceGitPatchSupport(
     workspaceID: string,
     cwd: string

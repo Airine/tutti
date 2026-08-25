@@ -7,6 +7,9 @@ import (
 )
 
 func (s *Service) SendInput(ctx context.Context, workspaceID string, agentSessionID string, input SendInput) (SendInputResult, error) {
+	if err := s.SessionFeaturePolicy.validatePromptContent(input.Content); err != nil {
+		return SendInputResult{}, err
+	}
 	logAgentSubmitTrace("service.send.entered", workspaceID, agentSessionID, input.Metadata, nil)
 	nodeStartedAt := time.Now()
 	runtimeSession, err := s.ensureRuntimeSession(ctx, workspaceID, agentSessionID)

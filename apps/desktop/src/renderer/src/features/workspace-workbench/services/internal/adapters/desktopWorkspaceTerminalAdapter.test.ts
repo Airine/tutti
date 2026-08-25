@@ -218,6 +218,111 @@ test("desktop terminal adapter routes websocket frames and detach semantics", as
   assert.equal(socket.closeCount, 1);
 });
 
+test("desktop terminal adapter emits authoritative bytes once per output sequence", async (t) => {
+  const fakeWebSocket = installFakeWebSocket(t);
+  const adapter = createAdapter();
+  const dataEvents: Array<{
+    bytes?: Uint8Array;
+    data: string;
+    seq?: number;
+  }> = [];
+  adapter.transport.onData((event) => dataEvents.push(event));
+
+  await adapter.transport.attach({ sessionId: "term-1" });
+  const socket = fakeWebSocket.instances[0];
+  assert.ok(socket);
+
+  socket.emit({
+    bytesBase64: "5L0=",
+    data: "lossy-first",
+    seq: 7,
+    sessionId: "term-1",
+    type: "output"
+  });
+  socket.emit({
+    bytesBase64: "oA==",
+    data: "lossy-second",
+    seq: 8,
+    sessionId: "term-1",
+    type: "output"
+  });
+  socket.emit({
+    bytesBase64: "ZHVwbGljYXRl",
+    data: "duplicate",
+    seq: 8,
+    sessionId: "term-1",
+    type: "output"
+  });
+
+  assert.equal(dataEvents.length, 2);
+  assert.deepEqual(Array.from(dataEvents[0]?.bytes ?? []), [0xe4, 0xbd]);
+  assert.deepEqual(Array.from(dataEvents[1]?.bytes ?? []), [0xa0]);
+  assert.deepEqual(
+    dataEvents.map((event) => event.seq),
+    [7, 8]
+  );
+});
+
+test("desktop terminal adapter closes malformed byte streams without data fallback", async (t) => {
+  const fakeWebSocket = installFakeWebSocket(t);
+  const adapter = createAdapter();
+  const dataEvents: unknown[] = [];
+  const stateEvents: unknown[] = [];
+  adapter.transport.onData((event) => dataEvents.push(event));
+  adapter.transport.onState((event) => stateEvents.push(event));
+
+  await adapter.transport.attach({ sessionId: "term-1" });
+  const socket = fakeWebSocket.instances[0];
+  assert.ok(socket);
+
+  socket.emit({
+    bytesBase64: "not base64",
+    data: "must-not-fallback",
+    seq: 1,
+    sessionId: "term-1",
+    type: "output"
+  });
+
+  assert.deepEqual(dataEvents, []);
+  assert.equal(socket.closeCount, 1);
+  assert.equal(adapter.externalStateSource.get("term-1")?.status, "failed");
+  assert.deepEqual(stateEvents, [
+    {
+      error: null,
+      gapEndSeq: null,
+      gapStartSeq: null,
+      sessionId: "term-1",
+      status: "failed"
+    }
+  ]);
+});
+
+test("desktop terminal adapter decodes authoritative snapshot bytes and rejects malformed payloads", async (t) => {
+  installFakeWebSocket(t);
+  let bytesBase64 = "5L2g";
+  const adapter = createAdapter({
+    tuttidClient: createTuttidClient({
+      async getWorkspaceTerminalSnapshot() {
+        return {
+          bytesBase64,
+          data: "must-not-be-authoritative",
+          toSeq: 2
+        };
+      }
+    })
+  });
+
+  const snapshot = await adapter.transport.snapshot({ sessionId: "term-1" });
+  assert.deepEqual(Array.from(snapshot.bytes ?? []), [0xe4, 0xbd, 0xa0]);
+  assert.equal(snapshot.data, "must-not-be-authoritative");
+
+  bytesBase64 = "%%%";
+  await assert.rejects(
+    adapter.transport.snapshot({ sessionId: "term-1" }),
+    /byte payload is invalid/
+  );
+});
+
 test("desktop terminal adapter ignores stale detach calls from replaced clients", async (t) => {
   const fakeWebSocket = installFakeWebSocket(t);
   const adapter = createAdapter();
@@ -446,6 +551,184 @@ test("desktop terminal adapter treats missing terminals as stale during close gu
   assert.equal(resizeCalls, 0);
 });
 
+test("desktop terminal adapter disposal closes active sockets once and fails closed", async (t) => {
+  const fakeWebSocket = installFakeWebSocket(t);
+  let resizeCalls = 0;
+  let snapshotCalls = 0;
+  const adapter = createAdapter({
+    tuttidClient: createTuttidClient({
+      async getWorkspaceTerminalSnapshot() {
+        snapshotCalls += 1;
+        return {
+          data: "",
+          toSeq: 0,
+          truncated: false,
+          updatedAt: Date.now()
+        };
+      },
+      async resizeWorkspaceTerminal(_workspaceId, sessionId, input) {
+        resizeCalls += 1;
+        return createSession({
+          cols: input.cols,
+          id: sessionId,
+          rows: input.rows
+        });
+      }
+    })
+  });
+
+  await adapter.transport.attach({ sessionId: "term-1" });
+  const socket = fakeWebSocket.instances[0];
+  assert.ok(socket);
+
+  adapter.dispose();
+  adapter.dispose();
+
+  assert.equal(socket.closeCount, 1);
+  assert.equal(adapter.externalStateSource.get("term-1"), null);
+  await assert.rejects(
+    adapter.transport.attach({ sessionId: "term-1" }),
+    /Terminal adapter is disposed/
+  );
+  await assert.rejects(
+    adapter.transport.write({ data: "pwd\n", sessionId: "term-1" }),
+    /Terminal adapter is disposed/
+  );
+  await assert.rejects(
+    adapter.transport.resize({ cols: 80, rows: 24, sessionId: "term-1" }),
+    /Terminal adapter is disposed/
+  );
+  await assert.rejects(
+    adapter.transport.snapshot({ sessionId: "term-1" }),
+    /Terminal adapter is disposed/
+  );
+  assert.equal(fakeWebSocket.instances.length, 1);
+  assert.equal(resizeCalls, 0);
+  assert.equal(snapshotCalls, 0);
+});
+
+test("desktop terminal adapter disposal invalidates pending session restoration", async (t) => {
+  const fakeWebSocket = installFakeWebSocket(t);
+  const sessionRequest =
+    createDeferred<Awaited<ReturnType<TuttidClient["getWorkspaceTerminal"]>>>();
+  let streamUrlCalls = 0;
+  const adapter = createAdapter({
+    runtimeApi: {
+      ...createRuntimeApi(),
+      async getTerminalStreamUrl() {
+        streamUrlCalls += 1;
+        return terminalStreamUrl;
+      }
+    },
+    tuttidClient: createTuttidClient({
+      async getWorkspaceTerminal() {
+        sessionRequest.markStarted();
+        return sessionRequest.promise;
+      }
+    })
+  });
+
+  const attachPromise = adapter.transport.attach({ sessionId: "term-1" });
+  await sessionRequest.started;
+  adapter.dispose();
+  sessionRequest.resolve(createSession());
+
+  await assert.rejects(attachPromise, /Terminal adapter is disposed/);
+  assert.equal(streamUrlCalls, 0);
+  assert.equal(fakeWebSocket.instances.length, 0);
+});
+
+test("desktop terminal adapter disposal invalidates pending stream tickets", async (t) => {
+  const fakeWebSocket = installFakeWebSocket(t);
+  const streamTicket = createDeferred<string>();
+  const adapter = createAdapter({
+    runtimeApi: {
+      ...createRuntimeApi(),
+      async getTerminalStreamUrl() {
+        streamTicket.markStarted();
+        return streamTicket.promise;
+      }
+    }
+  });
+
+  const attachPromise = adapter.transport.attach({ sessionId: "term-1" });
+  await streamTicket.started;
+  adapter.dispose();
+  streamTicket.resolve(terminalStreamUrl);
+
+  await assert.rejects(attachPromise, /Terminal adapter is disposed/);
+  assert.equal(fakeWebSocket.instances.length, 0);
+});
+
+test("desktop terminal adapter ignores late stream tickets from superseded attaches", async (t) => {
+  const fakeWebSocket = installFakeWebSocket(t);
+  const firstStreamTicket = createDeferred<string>();
+  const secondStreamTicket = createDeferred<string>();
+  let streamTicketCalls = 0;
+  const adapter = createAdapter({
+    runtimeApi: {
+      ...createRuntimeApi(),
+      async getTerminalStreamUrl() {
+        streamTicketCalls += 1;
+        const ticket =
+          streamTicketCalls === 1 ? firstStreamTicket : secondStreamTicket;
+        ticket.markStarted();
+        return ticket.promise;
+      }
+    }
+  });
+
+  const firstAttach = adapter.transport.attach({
+    clientId: "client-1",
+    sessionId: "term-1"
+  });
+  await firstStreamTicket.started;
+  const secondAttach = adapter.transport.attach({
+    clientId: "client-2",
+    sessionId: "term-1"
+  });
+  await secondStreamTicket.started;
+
+  secondStreamTicket.resolve(terminalStreamUrl);
+  await secondAttach;
+  firstStreamTicket.resolve(terminalStreamUrl);
+
+  await assert.rejects(firstAttach, /Terminal attach was superseded/);
+  assert.equal(fakeWebSocket.instances.length, 1);
+  assert.equal(fakeWebSocket.instances[0]?.closeCount, 0);
+});
+
+test("desktop terminal adapter detach invalidates a pending attach", async (t) => {
+  const fakeWebSocket = installFakeWebSocket(t);
+  const streamTicket = createDeferred<string>();
+  const adapter = createAdapter({
+    runtimeApi: {
+      ...createRuntimeApi(),
+      async getTerminalStreamUrl() {
+        streamTicket.markStarted();
+        return streamTicket.promise;
+      }
+    }
+  });
+
+  const attachPromise = adapter.transport.attach({
+    clientId: "client-1",
+    sessionId: "term-1"
+  });
+  await streamTicket.started;
+  await adapter.transport.detach({
+    clientId: "client-1",
+    sessionId: "term-1"
+  });
+  streamTicket.resolve(terminalStreamUrl);
+
+  await assert.rejects(attachPromise, /Terminal attach was superseded/);
+  assert.equal(fakeWebSocket.instances.length, 0);
+});
+
+const terminalStreamUrl =
+  "ws://127.0.0.1:4000/v1/workspaces/workspace-1/terminals/term-1/ws?access_token=token-1";
+
 function createAdapter(
   overrides: Partial<
     Parameters<typeof createDesktopWorkspaceTerminalAdapter>[0]
@@ -473,7 +756,8 @@ function createRuntimeApi(input?: {
     async getBackendConfig() {
       return {
         accessToken: "token-1",
-        baseUrl: "http://127.0.0.1:4000"
+        baseUrl: "http://127.0.0.1:4000",
+        mode: "local"
       };
     },
     async getBusinessEventStreamUrl() {
@@ -644,6 +928,23 @@ function createDataTransfer(input: { text?: string }): DataTransfer {
       return type === "text/plain" ? (input.text ?? "") : "";
     }
   } as unknown as DataTransfer;
+}
+
+function createDeferred<T>() {
+  let resolvePromise!: (value: T) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const promise = new Promise<T>((resolve) => {
+    resolvePromise = resolve;
+  });
+  return {
+    markStarted,
+    promise,
+    resolve: resolvePromise,
+    started
+  };
 }
 
 function installFakeWebSocket(t: { after(callback: () => void): void }) {

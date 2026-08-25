@@ -11,6 +11,7 @@ export function createTerminalAttachmentController(input: {
   sessionId: string;
   transport: Pick<TerminalTransport, "attach" | "detach">;
 }): TerminalAttachmentController {
+  let attachmentGeneration = 0;
   let attached = false;
   let attachPromise: Promise<void> | null = null;
   let detachIssued = false;
@@ -38,23 +39,32 @@ export function createTerminalAttachmentController(input: {
         return Promise.resolve();
       }
 
-      attachPromise = input.transport
-        .attach({
-          afterSeq,
-          clientId: input.clientId,
-          sessionId: input.sessionId
-        })
+      const startGeneration = attachmentGeneration;
+      const transportAttachPromise = input.transport.attach({
+        afterSeq,
+        clientId: input.clientId,
+        sessionId: input.sessionId
+      });
+      const nextAttachPromise = transportAttachPromise
         .then(async () => {
+          if (startGeneration !== attachmentGeneration) {
+            return;
+          }
           attached = true;
-          attachPromise = null;
+          if (attachPromise === nextAttachPromise) {
+            attachPromise = null;
+          }
           if (detachRequested) {
             await issueDetach();
           }
         })
         .catch((error: unknown) => {
-          attachPromise = null;
+          if (attachPromise === nextAttachPromise) {
+            attachPromise = null;
+          }
           throw error;
         });
+      attachPromise = nextAttachPromise;
 
       return attachPromise;
     },
@@ -77,6 +87,7 @@ export function createTerminalAttachmentController(input: {
       return detachPromise;
     },
     markDetached() {
+      attachmentGeneration += 1;
       attached = false;
       attachPromise = null;
       detachIssued = false;

@@ -29,6 +29,14 @@ func (s *Service) ensureRuntimeSessionResult(
 	workspaceID string,
 	agentSessionID string,
 ) (ensuredRuntimeSession, error) {
+	workspaceID = strings.TrimSpace(workspaceID)
+	agentSessionID = strings.TrimSpace(agentSessionID)
+	if workspaceID == "" || agentSessionID == "" {
+		return ensuredRuntimeSession{}, ErrInvalidArgument
+	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return ensuredRuntimeSession{}, err
+	}
 	if session, ok := s.controller().Session(workspaceID, agentSessionID); ok {
 		staleTurnReconciled := false
 		shouldReconcile, err := s.shouldReconcilePersistedStaleTurn(session, workspaceID, agentSessionID)
@@ -50,11 +58,26 @@ func (s *Service) ensureRuntimeSessionResult(
 	if !ok || strings.TrimSpace(persisted.Provider) == "" {
 		return ensuredRuntimeSession{}, ErrSessionNotFound
 	}
+	persisted, err := s.SessionFeaturePolicy.applyPersistedSession(persisted)
+	if err != nil {
+		return ensuredRuntimeSession{}, err
+	}
 	if isStaleHiddenLiveModelDiscoverySession(persisted) {
 		if _, err := s.Delete(ctx, workspaceID, agentSessionID); err != nil && !errors.Is(err, ErrSessionNotFound) {
 			return ensuredRuntimeSession{}, err
 		}
 		return ensuredRuntimeSession{}, ErrSessionNotFound
+	}
+	if policy, enforced := enforcedAgentModelCatalog(s.ModelCatalog); enforced {
+		resolvedModel, err := policy.ResolveAllowedModel(
+			ctx,
+			persisted.Provider,
+			persisted.Settings.Model,
+		)
+		if err != nil {
+			return ensuredRuntimeSession{}, err
+		}
+		persisted.Settings.Model = resolvedModel
 	}
 	// Imported sessions used to be rejected here, which is what surfaced the
 	// "can't resume on this device, start a new conversation" dead-end. They now
@@ -341,5 +364,11 @@ func isRuntimeActiveTurnPhase(phase string) bool {
 
 func (s *Service) prepareRuntimeForResume(ctx context.Context, session PersistedSession) (preparedRuntime, error) {
 	input := createSessionInputFromPersisted(session)
-	return s.prepareRuntime(ctx, strings.TrimSpace(session.WorkspaceID), strings.TrimSpace(session.Cwd), input)
+	workspaceID := strings.TrimSpace(session.WorkspaceID)
+	requestedCWD := strings.TrimSpace(session.Cwd)
+	resolvedCWD, err := s.resolveSessionCWD(ctx, workspaceID, &requestedCWD)
+	if err != nil {
+		return preparedRuntime{}, err
+	}
+	return s.prepareRuntime(ctx, workspaceID, resolvedCWD, input)
 }

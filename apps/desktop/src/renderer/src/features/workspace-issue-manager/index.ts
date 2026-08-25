@@ -15,7 +15,8 @@ import {
   createReferenceSourceAggregator,
   createStaticReferenceSourceRegistry
 } from "@tutti-os/workspace-file-reference/core";
-import type { DesktopHostFilesApi } from "@preload/types";
+import type { DesktopHostFilesApi, DesktopRuntimeApi } from "@preload/types";
+import type { DesktopRuntimeMode } from "@shared/contracts/ipc";
 import { createDesktopWorkspaceFileReferenceAdapter } from "../workspace-file-manager/services/createDesktopWorkspaceFileReferenceAdapter.ts";
 import {
   createAppArtifactReferenceSource,
@@ -56,6 +57,8 @@ export function createDesktopIssueManagerFeature(input: {
   mentionActionHandler?: CreateIssueManagerFeatureInput["mentionActionHandler"];
   reporterNow?: () => number;
   reporterService?: Pick<IReporterService, "trackEvents">;
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
+  runtimeMode: DesktopRuntimeMode;
   workspaceUserProjectService: IWorkspaceUserProjectService;
   workspaceId: string;
 }) {
@@ -63,6 +66,8 @@ export function createDesktopIssueManagerFeature(input: {
     hostFilesApi: input.hostFilesApi,
     tuttidClient: input.tuttidClient,
     openWorkspaceFileManager: input.openWorkspaceFileManager,
+    runtimeApi: input.runtimeApi,
+    runtimeMode: input.runtimeMode,
     workspaceId: input.workspaceId
   });
 
@@ -71,6 +76,8 @@ export function createDesktopIssueManagerFeature(input: {
   const workspaceFileReferenceAdapter =
     createDesktopWorkspaceFileReferenceAdapter({
       hostFilesApi: input.hostFilesApi,
+      runtimeApi: input.runtimeApi,
+      runtimeMode: input.runtimeMode,
       tuttidClient: input.tuttidClient,
       workspaceId: input.workspaceId
     });

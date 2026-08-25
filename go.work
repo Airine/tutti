@@ -4,6 +4,8 @@ toolchain go1.24.5
 
 use ./services/tuttid
 
+use ./packages/execution/backend
+
 use ./packages/events/stream-go
 
 use ./apps/cli

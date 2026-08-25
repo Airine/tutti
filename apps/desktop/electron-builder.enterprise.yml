@@ -1,0 +1,62 @@
+appId: sh.tutti.enterprise
+productName: Tutti Enterprise
+executableName: TuttiEnterprise
+artifactName: Tutti-Enterprise-${version}-${os}-${arch}.${ext}
+generateUpdatesFilesForAllChannels: false
+
+directories:
+  output: dist-enterprise
+
+extraMetadata:
+  name: tutti-enterprise-desktop
+  productName: Tutti Enterprise
+  description: Tutti Enterprise Remote desktop shell.
+  main: ./out-enterprise/main/index.js
+
+files:
+  - out-enterprise/**/*
+  - package.json
+  - "!**/*.map"
+  - "!**/.env*"
+
+electronFuses:
+  enableCookieEncryption: true
+  enableEmbeddedAsarIntegrityValidation: true
+  enableNodeCliInspectArguments: false
+  enableNodeOptionsEnvironmentVariable: false
+  onlyLoadAppFromAsar: true
+  runAsNode: false
+
+afterPack: scripts/harden-enterprise-mac-bundle-after-pack.mjs
+
+protocols:
+  - name: Tutti Enterprise OIDC
+    schemes:
+      - tutti-enterprise
+
+afterAllArtifactBuild: scripts/notarize-mac-dmg-artifacts.mjs
+
+mac:
+  category: public.app-category.developer-tools
+  extendInfo:
+    NSAppTransportSecurity:
+      NSAllowsArbitraryLoads: false
+      NSAllowsLocalNetworking: false
+  target:
+    - dmg
+    - zip
+  entitlements: build/entitlements.enterprise.mac.plist
+  entitlementsInherit: build/entitlements.enterprise.mac.inherit.plist
+  hardenedRuntime: true
+
+dmg:
+  sign: true
+  writeUpdateInfo: false
+
+win:
+  target:
+    - nsis
+
+linux:
+  target:
+    - AppImage

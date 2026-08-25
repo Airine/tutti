@@ -184,7 +184,7 @@ func TestResolveGitPatchSupportForPath(t *testing.T) {
 	t.Parallel()
 	requireGitForPatchTest(t)
 
-	service := &Service{}
+	service := NewService(newFakeRuntime())
 	dir := t.TempDir()
 	runGitForTest(t, dir, "init", "-q", "-b", "main")
 

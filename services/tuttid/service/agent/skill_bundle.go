@@ -25,6 +25,9 @@ func (s *Service) GetSkillBundle(ctx context.Context, workspaceID string, input 
 	if workspaceID == "" || provider == "" {
 		return SkillBundle{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return SkillBundle{}, err
+	}
 	renderer, ok := s.RuntimePreparer.(agentsidecarservice.SkillBundleRenderer)
 	if s.RuntimePreparer == nil || !ok {
 		return SkillBundle{}, ErrSkillBundleUnavailable

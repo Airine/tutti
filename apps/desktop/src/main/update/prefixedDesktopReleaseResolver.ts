@@ -46,15 +46,46 @@ export function parseDesktopVersion(
     return null;
   }
 
+  const majorIdentifier = match[1];
+  const minorIdentifier = match[2];
+  const patchIdentifier = match[3];
+  if (
+    majorIdentifier === undefined ||
+    minorIdentifier === undefined ||
+    patchIdentifier === undefined
+  ) {
+    return null;
+  }
+  const core = [majorIdentifier, minorIdentifier, patchIdentifier];
+  if (core.some((segment) => !isCanonicalNumericIdentifier(segment))) {
+    return null;
+  }
+  const coreNumbers = core.map(Number);
+  if (coreNumbers.some((segment) => !Number.isSafeInteger(segment))) {
+    return null;
+  }
+
+  const prerelease: Array<number | string> = [];
+  for (const segment of match[4]?.split(".") ?? []) {
+    if (/^\d+$/u.test(segment)) {
+      if (!isCanonicalNumericIdentifier(segment)) {
+        return null;
+      }
+      const numeric = Number(segment);
+      if (!Number.isSafeInteger(numeric)) {
+        return null;
+      }
+      prerelease.push(numeric);
+    } else {
+      prerelease.push(segment);
+    }
+  }
+
   return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    prerelease: match[4]
-      ? match[4].split(".").map((segment) => {
-          return /^\d+$/.test(segment) ? Number(segment) : segment;
-        })
-      : []
+    major: coreNumbers[0]!,
+    minor: coreNumbers[1]!,
+    patch: coreNumbers[2]!,
+    prerelease
   };
 }
 
@@ -186,7 +217,11 @@ function comparePrereleaseIdentifier(
   if (typeof right === "number") {
     return 1;
   }
-  return left.localeCompare(right);
+  return left < right ? -1 : 1;
+}
+
+function isCanonicalNumericIdentifier(value: string): boolean {
+  return /^(?:0|[1-9]\d*)$/u.test(value);
 }
 
 function isReleaseInChannel(

@@ -30,6 +30,77 @@ func TestNormalizePromptContentAcceptsImagePath(t *testing.T) {
 	}
 }
 
+func TestNormalizePromptContentCachesBoundedInlineImageDecode(t *testing.T) {
+	want := []byte("image-bytes")
+	content, _, err := normalizePromptContent([]PromptContentBlock{{
+		Type:     "image",
+		MimeType: "image/png",
+		Data:     base64.StdEncoding.EncodeToString(want),
+	}})
+	if err != nil {
+		t.Fatalf("normalizePromptContent() error = %v", err)
+	}
+	if len(content) != 1 || string(content[0].decodedImageData) != string(want) {
+		t.Fatalf("decoded image cache = %#v, want %q", content, want)
+	}
+
+	// Persist must use the already validated bytes rather than decoding the
+	// public string a second time during the same service request.
+	content[0].Data = "invalid-after-normalization"
+	store := PromptAttachmentStore{RootDir: t.TempDir()}
+	persisted, err := store.PersistRequestContent("workspace-1", "session-1", content)
+	if err != nil {
+		t.Fatalf("PersistRequestContent() error = %v", err)
+	}
+	attachment, err := store.ReadAttachment("workspace-1", "session-1", persisted[0].AttachmentID)
+	if err != nil {
+		t.Fatalf("ReadAttachment() error = %v", err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(attachment.Data)
+	if err != nil || string(decoded) != string(want) {
+		t.Fatalf("persisted bytes = %q, decode error = %v", decoded, err)
+	}
+}
+
+func TestNormalizePromptContentRejectsOversizedInlineImage(t *testing.T) {
+	oversized := make([]byte, maxPromptAttachmentSourceBytes+1)
+	_, _, err := normalizePromptContent([]PromptContentBlock{{
+		Type:     "image",
+		MimeType: "image/png",
+		Data:     base64.StdEncoding.EncodeToString(oversized),
+	}})
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("normalizePromptContent() error = %v, want ErrInvalidArgument", err)
+	}
+}
+
+func TestNormalizePromptContentAcceptsInlineImageAtDecodedLimit(t *testing.T) {
+	atLimit := make([]byte, maxPromptAttachmentSourceBytes)
+	content, _, err := normalizePromptContent([]PromptContentBlock{{
+		Type:     "image",
+		MimeType: "image/png",
+		Data:     base64.StdEncoding.EncodeToString(atLimit),
+	}})
+	if err != nil {
+		t.Fatalf("normalizePromptContent() error = %v", err)
+	}
+	if len(content) != 1 || int64(len(content[0].decodedImageData)) != maxPromptAttachmentSourceBytes {
+		t.Fatalf("decoded image bytes = %d, want %d", len(content[0].decodedImageData), maxPromptAttachmentSourceBytes)
+	}
+}
+
+func TestNormalizePromptContentRejectsOversizedInlineImageAggregate(t *testing.T) {
+	halfPlusOne := make([]byte, maxPromptAttachmentSourceBytes/2+1)
+	encoded := base64.StdEncoding.EncodeToString(halfPlusOne)
+	_, _, err := normalizePromptContent([]PromptContentBlock{
+		{Type: "image", MimeType: "image/png", Data: encoded},
+		{Type: "image", MimeType: "image/png", Data: encoded},
+	})
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("normalizePromptContent() error = %v, want aggregate ErrInvalidArgument", err)
+	}
+}
+
 func TestPromptAttachmentStoreRejectsDotPathSegments(t *testing.T) {
 	store := PromptAttachmentStore{RootDir: t.TempDir()}
 	for _, input := range []struct {

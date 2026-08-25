@@ -219,6 +219,7 @@ export interface AgentActivityRuntimeDiagnosticInput {
 
 export interface AgentActivityRuntimeCapabilities {
   canCancel?: boolean;
+  canImportExternalSessions?: boolean;
   canSubmitInteractive?: boolean;
   canGoalControl?: boolean;
   canUploadAttachment?: boolean;

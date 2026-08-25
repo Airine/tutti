@@ -242,6 +242,10 @@ func writeListWorkspaceTerminalsError(err error) tuttigenerated.ListWorkspaceTer
 		return tuttigenerated.ListWorkspaceTerminals400JSONResponse{
 			InvalidRequestErrorJSONResponse: invalidRequestError(protocolErr),
 		}
+	case tuttigenerated.ServiceUnavailable:
+		return tuttigenerated.ListWorkspaceTerminals503JSONResponse{
+			ServiceUnavailableErrorJSONResponse: serviceUnavailableError(protocolErr),
+		}
 	default:
 		return tuttigenerated.ListWorkspaceTerminals502JSONResponse{
 			WorkspaceOperationErrorJSONResponse: workspaceOperationError(protocolErr),
@@ -259,6 +263,10 @@ func writeCreateWorkspaceTerminalError(err error) tuttigenerated.CreateWorkspace
 	case tuttigenerated.InvalidRequest:
 		return tuttigenerated.CreateWorkspaceTerminal400JSONResponse{
 			InvalidRequestErrorJSONResponse: invalidRequestError(protocolErr),
+		}
+	case tuttigenerated.ServiceUnavailable:
+		return tuttigenerated.CreateWorkspaceTerminal503JSONResponse{
+			ServiceUnavailableErrorJSONResponse: serviceUnavailableError(protocolErr),
 		}
 	default:
 		return tuttigenerated.CreateWorkspaceTerminal502JSONResponse{
@@ -278,6 +286,10 @@ func writeGetWorkspaceTerminalError(err error) tuttigenerated.GetWorkspaceTermin
 		return tuttigenerated.GetWorkspaceTerminal400JSONResponse{
 			InvalidRequestErrorJSONResponse: invalidRequestError(protocolErr),
 		}
+	case tuttigenerated.ServiceUnavailable:
+		return tuttigenerated.GetWorkspaceTerminal503JSONResponse{
+			ServiceUnavailableErrorJSONResponse: serviceUnavailableError(protocolErr),
+		}
 	default:
 		return tuttigenerated.GetWorkspaceTerminal502JSONResponse{
 			WorkspaceOperationErrorJSONResponse: workspaceOperationError(protocolErr),
@@ -295,6 +307,10 @@ func writeTerminateWorkspaceTerminalError(err error) tuttigenerated.TerminateWor
 	case tuttigenerated.InvalidRequest:
 		return tuttigenerated.TerminateWorkspaceTerminal400JSONResponse{
 			InvalidRequestErrorJSONResponse: invalidRequestError(protocolErr),
+		}
+	case tuttigenerated.ServiceUnavailable:
+		return tuttigenerated.TerminateWorkspaceTerminal503JSONResponse{
+			ServiceUnavailableErrorJSONResponse: serviceUnavailableError(protocolErr),
 		}
 	default:
 		return tuttigenerated.TerminateWorkspaceTerminal502JSONResponse{
@@ -314,6 +330,10 @@ func writeCheckWorkspaceTerminalCloseGuardError(err error) tuttigenerated.CheckW
 		return tuttigenerated.CheckWorkspaceTerminalCloseGuard400JSONResponse{
 			InvalidRequestErrorJSONResponse: invalidRequestError(protocolErr),
 		}
+	case tuttigenerated.ServiceUnavailable:
+		return tuttigenerated.CheckWorkspaceTerminalCloseGuard503JSONResponse{
+			ServiceUnavailableErrorJSONResponse: serviceUnavailableError(protocolErr),
+		}
 	default:
 		return tuttigenerated.CheckWorkspaceTerminalCloseGuard502JSONResponse{
 			WorkspaceOperationErrorJSONResponse: workspaceOperationError(protocolErr),
@@ -332,6 +352,10 @@ func writeResizeWorkspaceTerminalError(err error) tuttigenerated.ResizeWorkspace
 		return tuttigenerated.ResizeWorkspaceTerminal400JSONResponse{
 			InvalidRequestErrorJSONResponse: invalidRequestError(protocolErr),
 		}
+	case tuttigenerated.ServiceUnavailable:
+		return tuttigenerated.ResizeWorkspaceTerminal503JSONResponse{
+			ServiceUnavailableErrorJSONResponse: serviceUnavailableError(protocolErr),
+		}
 	default:
 		return tuttigenerated.ResizeWorkspaceTerminal502JSONResponse{
 			WorkspaceOperationErrorJSONResponse: workspaceOperationError(protocolErr),
@@ -349,6 +373,10 @@ func writeGetWorkspaceTerminalSnapshotError(err error) tuttigenerated.GetWorkspa
 	case tuttigenerated.InvalidRequest:
 		return tuttigenerated.GetWorkspaceTerminalSnapshot400JSONResponse{
 			InvalidRequestErrorJSONResponse: invalidRequestError(protocolErr),
+		}
+	case tuttigenerated.ServiceUnavailable:
+		return tuttigenerated.GetWorkspaceTerminalSnapshot503JSONResponse{
+			ServiceUnavailableErrorJSONResponse: serviceUnavailableError(protocolErr),
 		}
 	default:
 		return tuttigenerated.GetWorkspaceTerminalSnapshot502JSONResponse{

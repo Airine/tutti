@@ -25,6 +25,9 @@ func (s *Service) ListSessionSections(
 	if workspaceID == "" || input.LimitPerSection <= 0 {
 		return SessionSectionsPage{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return SessionSectionsPage{}, err
+	}
 	agentTargetID := strings.TrimSpace(input.AgentTargetID)
 	projects, err := s.currentUserProjects(ctx)
 	if err != nil {
@@ -65,6 +68,9 @@ func (s *Service) ListSessionSectionPage(
 	if workspaceID == "" || sectionKey == "" || input.Limit <= 0 {
 		return SessionSection{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return SessionSection{}, err
+	}
 	agentTargetID := strings.TrimSpace(input.AgentTargetID)
 	if sectionKey == sessionSectionKeyConversations {
 		return s.sessionSectionPage(ctx, workspaceID, sessionSectionKindConversations, sectionKey, nil, input.Cursor, input.Limit, agentTargetID)
@@ -91,6 +97,9 @@ func (s *Service) CountSessionSection(
 	sectionKey := strings.TrimSpace(input.SectionKey)
 	if workspaceID == "" || sectionKey == "" {
 		return SessionSectionCount{}, ErrInvalidArgument
+	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return SessionSectionCount{}, err
 	}
 	if _, _, err := s.resolveSessionSectionScope(ctx, sectionKey); err != nil {
 		return SessionSectionCount{}, err
@@ -124,6 +133,9 @@ func (s *Service) DeleteSessionSection(
 	sectionKey := strings.TrimSpace(input.SectionKey)
 	if workspaceID == "" || sectionKey == "" {
 		return DeleteSessionSectionResult{}, ErrInvalidArgument
+	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return DeleteSessionSectionResult{}, err
 	}
 	kind, project, err := s.resolveSessionSectionScope(ctx, sectionKey)
 	if err != nil {
@@ -223,6 +235,9 @@ func (s *Service) ListPinnedSessionPage(
 	if workspaceID == "" || input.Limit <= 0 {
 		return SessionPage{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return SessionPage{}, err
+	}
 	return s.sessionPinnedPage(
 		ctx,
 		workspaceID,
@@ -234,7 +249,10 @@ func (s *Service) ListPinnedSessionPage(
 
 func (s *Service) currentUserProjects(ctx context.Context) ([]userprojectbiz.Project, error) {
 	if s.UserProjectReader == nil {
-		return nil, fmt.Errorf("%w: user project reader is unavailable", ErrInvalidArgument)
+		// User projects are an optional Local feature. Fixed assignments omit
+		// that service entirely, but their pinned and conversations sections must
+		// remain available. No reader therefore means no project sections.
+		return []userprojectbiz.Project{}, nil
 	}
 	projects, err := s.UserProjectReader.List(ctx)
 	if err != nil {
@@ -283,11 +301,15 @@ func (s *Service) sessionSectionPage(
 	if !ok {
 		return SessionSection{}, ErrInvalidArgument
 	}
+	projectedSessions, err := s.sessionsFromActivity(ctx, page.Sessions)
+	if err != nil {
+		return SessionSection{}, err
+	}
 	return SessionSection{
 		Kind:        kind,
 		SectionKey:  sectionKey,
 		UserProject: project,
-		Sessions:    s.sessionsFromActivity(page.Sessions),
+		Sessions:    projectedSessions,
 		HasMore:     page.HasMore,
 		NextCursor:  page.NextCursor,
 	}, nil
@@ -347,23 +369,34 @@ func (s *Service) sessionPinnedPage(
 	if !ok {
 		return SessionPage{}, ErrInvalidArgument
 	}
+	projectedSessions, err := s.sessionsFromActivity(ctx, page.Sessions)
+	if err != nil {
+		return SessionPage{}, err
+	}
 	return SessionPage{
-		Sessions:   s.sessionsFromActivity(page.Sessions),
+		Sessions:   projectedSessions,
 		HasMore:    page.HasMore,
 		NextCursor: page.NextCursor,
 	}, nil
 }
 
-func (s *Service) sessionsFromActivity(sessions []agentactivitybiz.Session) []Session {
+func (s *Service) sessionsFromActivity(
+	ctx context.Context,
+	sessions []agentactivitybiz.Session,
+) ([]Session, error) {
 	result := make([]Session, 0, len(sessions))
 	for _, session := range sessions {
 		persisted := persistedSessionFromActivity(session)
-		result = append(result, sessionFromPersisted(
+		projected, err := s.projectSession(ctx, sessionFromPersisted(
 			persisted,
 			persistedSessionCanResume(s.controller(), persisted),
 		))
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, projected)
 	}
-	return result
+	return result, nil
 }
 
 func userProjectWithSectionKey(project userprojectbiz.Project) userprojectbiz.Project {

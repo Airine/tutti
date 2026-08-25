@@ -1,12 +1,14 @@
-import {
-  createTuttidClient,
-  type TuttidClient
-} from "@tutti-os/client-tuttid-ts";
+import type { TuttidClient } from "@tutti-os/client-tuttid-ts";
 import type { DesktopRuntimeApi } from "@preload/types";
 import type { DesktopBackendConfig } from "@shared/contracts/ipc";
+import {
+  createTuttidClientForDesktopBackend,
+  desktopBackendConfigsShareClient
+} from "./desktopTuttidBackendClient.ts";
+import { createDesktopTuttidWorkspaceAppMethods } from "./desktopTuttidWorkspaceAppMethods.ts";
 
 export function createDesktopTuttidClient(
-  runtimeApi: DesktopRuntimeApi
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">
 ): TuttidClient {
   let cachedConfig: DesktopBackendConfig | null = null;
   let cachedClient: TuttidClient | null = null;
@@ -23,14 +25,19 @@ export function createDesktopTuttidClient(
     if (
       !cachedClient ||
       !cachedConfig ||
-      cachedConfig.baseUrl !== config.baseUrl ||
-      cachedConfig.accessToken !== config.accessToken
+      !desktopBackendConfigsShareClient(cachedConfig, config)
     ) {
-      cachedConfig = config;
-      cachedClient = createTuttidClient({
-        auth: config.accessToken,
-        baseUrl: config.baseUrl,
-        fetch: globalThis.fetch.bind(globalThis)
+      const configSnapshot = copyDesktopBackendConfig(config);
+      cachedConfig = configSnapshot;
+      cachedClient = createTuttidClientForDesktopBackend(configSnapshot, {
+        async beforeRemoteRetry() {
+          const current = await runtimeApi.getBackendConfig();
+          if (!desktopBackendConfigsShareClient(configSnapshot, current)) {
+            throw new Error(
+              "Remote backend configuration changed during REST retry."
+            );
+          }
+        }
       });
     }
 
@@ -38,6 +45,7 @@ export function createDesktopTuttidClient(
   };
 
   return {
+    ...createDesktopTuttidWorkspaceAppMethods(resolveClient),
     async listAgentTargets() {
       return (await resolveClient()).listAgentTargets();
     },
@@ -67,6 +75,9 @@ export function createDesktopTuttidClient(
         request
       );
     },
+    async readWorkspaceGitDiff(workspaceID) {
+      return (await resolveClient()).readWorkspaceGitDiff(workspaceID);
+    },
     async resolveWorkspaceGitPatchSupport(workspaceID, cwd) {
       return (await resolveClient()).resolveWorkspaceGitPatchSupport(
         workspaceID,
@@ -75,11 +86,6 @@ export function createDesktopTuttidClient(
     },
     async listCliCapabilities(workspaceID, options) {
       return (await resolveClient()).listCliCapabilities(workspaceID, options);
-    },
-    async listWorkspaceAppMentionCandidates(workspaceID) {
-      return (await resolveClient()).listWorkspaceAppMentionCandidates(
-        workspaceID
-      );
     },
     async addWorkspaceIssueContextRefs(workspaceID, issueID, request) {
       return (await resolveClient()).addWorkspaceIssueContextRefs(
@@ -98,43 +104,6 @@ export function createDesktopTuttidClient(
         workspaceID,
         issueID,
         taskID,
-        request
-      );
-    },
-    async installWorkspaceApp(workspaceID, appID, request) {
-      return (await resolveClient()).installWorkspaceApp(
-        workspaceID,
-        appID,
-        request
-      );
-    },
-    async exportWorkspaceApp(workspaceID, appID, request) {
-      return (await resolveClient()).exportWorkspaceApp(
-        workspaceID,
-        appID,
-        request
-      );
-    },
-    async importWorkspaceApp(workspaceID, request) {
-      return (await resolveClient()).importWorkspaceApp(workspaceID, request);
-    },
-    async loadLocalWorkspaceApp(workspaceID, request) {
-      return (await resolveClient()).loadLocalWorkspaceApp(
-        workspaceID,
-        request
-      );
-    },
-    async replaceWorkspaceAppIcon(workspaceID, appID, request) {
-      return (await resolveClient()).replaceWorkspaceAppIcon(
-        workspaceID,
-        appID,
-        request
-      );
-    },
-    async reloadLocalWorkspaceApp(workspaceID, appID, request) {
-      return (await resolveClient()).reloadLocalWorkspaceApp(
-        workspaceID,
-        appID,
         request
       );
     },
@@ -272,56 +241,6 @@ export function createDesktopTuttidClient(
         request
       );
     },
-    async listWorkspaceApps(workspaceID) {
-      return (await resolveClient()).listWorkspaceApps(workspaceID);
-    },
-    async listWorkspaceAppReferences(workspaceID, appID, request) {
-      return (await resolveClient()).listWorkspaceAppReferences(
-        workspaceID,
-        appID,
-        request
-      );
-    },
-    async searchWorkspaceAppReferences(workspaceID, appID, request) {
-      return (await resolveClient()).searchWorkspaceAppReferences(
-        workspaceID,
-        appID,
-        request
-      );
-    },
-    async prepareWorkspaceAppUpload(workspaceID, appID, request) {
-      return (await resolveClient()).prepareWorkspaceAppUpload(
-        workspaceID,
-        appID,
-        request
-      );
-    },
-    async completeWorkspaceAppUpload(workspaceID, appID, uploadID) {
-      return (await resolveClient()).completeWorkspaceAppUpload(
-        workspaceID,
-        appID,
-        uploadID
-      );
-    },
-    async cancelWorkspaceAppUpload(workspaceID, appID, uploadID) {
-      return (await resolveClient()).cancelWorkspaceAppUpload(
-        workspaceID,
-        appID,
-        uploadID
-      );
-    },
-    async refreshWorkspaceAppCatalog(workspaceID) {
-      return (await resolveClient()).refreshWorkspaceAppCatalog(workspaceID);
-    },
-    async listWorkspaceAppFactoryJobs(workspaceID) {
-      return (await resolveClient()).listWorkspaceAppFactoryJobs(workspaceID);
-    },
-    async deleteWorkspaceAppFactoryJob(workspaceID, jobID) {
-      return (await resolveClient()).deleteWorkspaceAppFactoryJob(
-        workspaceID,
-        jobID
-      );
-    },
     async deleteWorkspaceAgentSession(workspaceID, agentSessionID) {
       return (await resolveClient()).deleteWorkspaceAgentSession(
         workspaceID,
@@ -389,19 +308,6 @@ export function createDesktopTuttidClient(
         agentSessionID
       );
     },
-    async getWorkspaceAppFactoryAgentTargetComposerOptions(
-      workspaceID,
-      agentTargetID,
-      request
-    ) {
-      return (
-        await resolveClient()
-      ).getWorkspaceAppFactoryAgentTargetComposerOptions(
-        workspaceID,
-        agentTargetID,
-        request
-      );
-    },
     async getAgentProviderComposerOptions(provider, request, requestOptions) {
       return (await resolveClient()).getAgentProviderComposerOptions(
         provider,
@@ -466,6 +372,35 @@ export function createDesktopTuttidClient(
     },
     async getWorkspaceWorkbench(workspaceID) {
       return (await resolveClient()).getWorkspaceWorkbench(workspaceID);
+    },
+    async listManagedModelProviders(workspaceID) {
+      return (await resolveClient()).listManagedModelProviders(workspaceID);
+    },
+    async listManagedModelProviderModels(workspaceID, providerID, request) {
+      return (await resolveClient()).listManagedModelProviderModels(
+        workspaceID,
+        providerID,
+        request
+      );
+    },
+    async putManagedModelProvider(workspaceID, providerID, request) {
+      return (await resolveClient()).putManagedModelProvider(
+        workspaceID,
+        providerID,
+        request
+      );
+    },
+    async deleteManagedModelProvider(workspaceID, providerID) {
+      return (await resolveClient()).deleteManagedModelProvider(
+        workspaceID,
+        providerID
+      );
+    },
+    async testManagedModelProvider(workspaceID, providerID) {
+      return (await resolveClient()).testManagedModelProvider(
+        workspaceID,
+        providerID
+      );
     },
     async listWorkspaceAgentSessionMessages(
       workspaceID,
@@ -642,55 +577,6 @@ export function createDesktopTuttidClient(
         snapshot
       );
     },
-    async uninstallWorkspaceApp(workspaceID, appID) {
-      return (await resolveClient()).uninstallWorkspaceApp(workspaceID, appID);
-    },
-    async deleteWorkspaceApp(workspaceID, appID) {
-      return (await resolveClient()).deleteWorkspaceApp(workspaceID, appID);
-    },
-    async createWorkspaceAppFactoryJob(workspaceID, request) {
-      return (await resolveClient()).createWorkspaceAppFactoryJob(
-        workspaceID,
-        request
-      );
-    },
-    async getWorkspaceAppFactoryJob(workspaceID, jobID) {
-      return (await resolveClient()).getWorkspaceAppFactoryJob(
-        workspaceID,
-        jobID
-      );
-    },
-    async cancelWorkspaceAppFactoryJob(workspaceID, jobID) {
-      return (await resolveClient()).cancelWorkspaceAppFactoryJob(
-        workspaceID,
-        jobID
-      );
-    },
-    async retryWorkspaceAppFactoryJobValidation(workspaceID, jobID) {
-      return (await resolveClient()).retryWorkspaceAppFactoryJobValidation(
-        workspaceID,
-        jobID
-      );
-    },
-    async fixWorkspaceAppFactoryJob(workspaceID, jobID, request) {
-      return (await resolveClient()).fixWorkspaceAppFactoryJob(
-        workspaceID,
-        jobID,
-        request
-      );
-    },
-    async prepareWorkspaceAppFactoryJobModification(workspaceID, jobID) {
-      return (await resolveClient()).prepareWorkspaceAppFactoryJobModification(
-        workspaceID,
-        jobID
-      );
-    },
-    async publishWorkspaceAppFactoryJob(workspaceID, jobID) {
-      return (await resolveClient()).publishWorkspaceAppFactoryJob(
-        workspaceID,
-        jobID
-      );
-    },
     async checkWorkspaceTerminalCloseGuard(workspaceID, terminalID) {
       return (await resolveClient()).checkWorkspaceTerminalCloseGuard(
         workspaceID,
@@ -788,31 +674,12 @@ export function createDesktopTuttidClient(
         request
       );
     },
-    async launchWorkspaceApp(workspaceID, appID) {
-      return (await resolveClient()).launchWorkspaceApp(workspaceID, appID);
-    },
-    async retryWorkspaceApp(workspaceID, appID) {
-      return (await resolveClient()).retryWorkspaceApp(workspaceID, appID);
-    },
-    async rollbackWorkspaceApp(workspaceID, appID, request) {
-      return (await resolveClient()).rollbackWorkspaceApp(
-        workspaceID,
-        appID,
-        request
-      );
-    },
     async searchWorkspaceFiles(workspaceID, request, requestOptions) {
       return (await resolveClient()).searchWorkspaceFiles(
         workspaceID,
         request,
         requestOptions
       );
-    },
-    async startEnabledWorkspaceApps(workspaceID) {
-      return (await resolveClient()).startEnabledWorkspaceApps(workspaceID);
-    },
-    async stopAllWorkspaceApps(workspaceID) {
-      return (await resolveClient()).stopAllWorkspaceApps(workspaceID);
     },
     async putDesktopPreferences(request) {
       return (await resolveClient()).putDesktopPreferences(request);
@@ -857,5 +724,17 @@ export function createDesktopTuttidClient(
     async useUserProject(request) {
       return (await resolveClient()).useUserProject(request);
     }
+  };
+}
+
+function copyDesktopBackendConfig(
+  config: DesktopBackendConfig
+): DesktopBackendConfig {
+  if (config.mode === "local") {
+    return { ...config };
+  }
+  return {
+    ...config,
+    capabilities: [...config.capabilities]
   };
 }

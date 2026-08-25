@@ -843,10 +843,7 @@ func samePath(t *testing.T, actual string, expected string) bool {
 func createManagedAppRuntimeFixture(t *testing.T, root string) string {
 	t.Helper()
 
-	pythonPath, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 is required for managed app runtime fixture")
-	}
+	pythonPath := resolvePythonTestExecutable(t)
 
 	runtimeRoot := filepath.Join(root, "managed-runtime")
 	pythonBinDir := filepath.Join(runtimeRoot, "python", "bin")

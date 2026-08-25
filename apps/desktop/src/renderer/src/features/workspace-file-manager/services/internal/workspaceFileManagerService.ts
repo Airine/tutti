@@ -28,11 +28,19 @@ import type {
 } from "../workspaceFileManagerService.interface";
 import type { TuttidClient } from "@tutti-os/client-tuttid-ts";
 import type { DesktopLocale } from "@shared/i18n";
+import type {
+  DesktopRuntimeMode,
+  RemoteDesktopCapability
+} from "@shared/contracts/runtime";
 import {
   INotificationService,
   type NotificationService
 } from "@tutti-os/ui-notifications";
-import type { DesktopHostFilesApi, DesktopPlatformApi } from "@preload/types";
+import type {
+  DesktopHostFilesApi,
+  DesktopPlatformApi,
+  DesktopRuntimeApi
+} from "@preload/types";
 import { getAppI18nRuntime, translate } from "../../../../i18n/appRuntime.ts";
 import { FileManagerFileCreatedReporter } from "../../../analytics/reporters/file-manager-file-created/fileManagerFileCreatedReporter.ts";
 import { FileManagerOpenedReporter } from "../../../analytics/reporters/file-manager-opened/fileManagerOpenedReporter.ts";
@@ -43,6 +51,8 @@ import type { IWorkspaceUserProjectService } from "../../../workspace-user-proje
 import {
   getCurrentDesktopWorkspaceFileLocationSections,
   loadDesktopWorkspaceFileLocationSections,
+  DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID,
+  DESKTOP_WORKSPACE_FILE_REMOTE_ROOT,
   resolveDesktopWorkspaceFileDefaultLocationId
 } from "../desktopWorkspaceFileLocations.ts";
 import { createDesktopWorkspaceFileReferenceAdapter } from "../createDesktopWorkspaceFileReferenceAdapter.ts";
@@ -62,6 +72,9 @@ export interface WorkspaceFileManagerServiceDependencies {
   >;
   desktopPreferencesService?: Pick<IDesktopPreferencesService, "store">;
   reporterService?: Pick<IReporterService, "trackEvents">;
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
+  remoteCapabilities?: readonly RemoteDesktopCapability[];
+  runtimeMode: DesktopRuntimeMode;
   workspaceUserProjectService?: IWorkspaceUserProjectService;
 }
 
@@ -119,23 +132,30 @@ export class WorkspaceFileManagerService implements IWorkspaceFileManagerService
         hostFilesApi: this.dependencies.hostFilesApi,
         openCanvasFilePreview: (target, workspaceId) =>
           this.openCanvasFilePreview(workspaceId, target),
+        runtimeApi: this.dependencies.runtimeApi,
+        remoteCapabilities: this.dependencies.remoteCapabilities,
+        runtimeMode: this.dependencies.runtimeMode,
         tuttidClient: this.dependencies.tuttidClient,
         workspaceId: workspaceID
       });
     const aggregator = createReferenceSourceAggregator(
       createStaticReferenceSourceRegistry([
-        createAppArtifactReferenceSource({
-          tuttidClient: this.dependencies.tuttidClient,
-          adapter: workspaceFileReferenceAdapter,
-          label: appI18n.t("workspace.referenceSources.appSourceLabel"),
-          order: 1
-        }),
-        createIssueReferenceSource({
-          tuttidClient: this.dependencies.tuttidClient,
-          adapter: workspaceFileReferenceAdapter,
-          label: appI18n.t("workspace.referenceSources.issueSourceLabel"),
-          order: 2
-        })
+        ...(this.dependencies.runtimeMode === "local"
+          ? [
+              createAppArtifactReferenceSource({
+                tuttidClient: this.dependencies.tuttidClient,
+                adapter: workspaceFileReferenceAdapter,
+                label: appI18n.t("workspace.referenceSources.appSourceLabel"),
+                order: 1
+              }),
+              createIssueReferenceSource({
+                tuttidClient: this.dependencies.tuttidClient,
+                adapter: workspaceFileReferenceAdapter,
+                label: appI18n.t("workspace.referenceSources.issueSourceLabel"),
+                order: 2
+              })
+            ]
+          : [])
       ])
     );
     this.referenceSourceAggregators.set(cacheKey, aggregator);
@@ -146,6 +166,9 @@ export class WorkspaceFileManagerService implements IWorkspaceFileManagerService
     path: string;
     workspaceID: string;
   }): Promise<boolean> {
+    if (!workspaceFilesCapabilityEnabled(this.dependencies)) {
+      return false;
+    }
     const targetPath = normalizeComparableWorkspaceFilePath(input.path);
     if (!targetPath) {
       return false;
@@ -193,12 +216,14 @@ export class WorkspaceFileManagerService implements IWorkspaceFileManagerService
     }
     const locationSections = getCurrentDesktopWorkspaceFileLocationSections({
       homeDirectory: this.dependencies.platformApi.homeDirectory,
+      runtimeMode: this.dependencies.runtimeMode,
       workspaceUserProjectService: this.dependencies.workspaceUserProjectService
     });
     const defaultLocationId = resolveDesktopWorkspaceFileDefaultLocationId({
       projects:
         this.dependencies.workspaceUserProjectService?.getSnapshot().projects ??
-        []
+        [],
+      runtimeMode: this.dependencies.runtimeMode
     });
     this.locationRefreshSnapshotByWorkspace.set(
       workspaceID,
@@ -206,6 +231,10 @@ export class WorkspaceFileManagerService implements IWorkspaceFileManagerService
         defaultLocationId,
         locationSections
       })
+    );
+    const projectedRestoredState = projectWorkspaceFileManagerRestoredState(
+      restoredState,
+      this.dependencies.runtimeMode
     );
 
     const session = this.sharedService.createSession({
@@ -238,12 +267,15 @@ export class WorkspaceFileManagerService implements IWorkspaceFileManagerService
         }
       ),
       defaultLocationId,
-      initialDirectoryPath: this.dependencies.platformApi.homeDirectory,
+      initialDirectoryPath:
+        this.dependencies.runtimeMode === "remote"
+          ? DESKTOP_WORKSPACE_FILE_REMOTE_ROOT
+          : this.dependencies.platformApi.homeDirectory,
       locationSections,
       onMutationErrorMessage: (message) =>
         this.notifyHandledMutationError(message),
       persistence: {
-        load: () => restoredState ?? null,
+        load: () => projectedRestoredState,
         save: () => this.notify(workspaceID)
       },
       resolveFileDefaultOpener: (entry) =>
@@ -269,6 +301,9 @@ export class WorkspaceFileManagerService implements IWorkspaceFileManagerService
     workspaceID: string,
     entry: WorkspaceFileEntry
   ): Promise<string | null> {
+    if (this.dependencies.runtimeMode === "remote") {
+      return null;
+    }
     return this.dependencies.hostFilesApi.resolveEntryIcon(workspaceID, {
       kind: entry.kind,
       mtimeMs: entry.mtimeMs,
@@ -281,6 +316,9 @@ export class WorkspaceFileManagerService implements IWorkspaceFileManagerService
     workspaceID: string,
     target: Parameters<WorkspaceFileManagerCanvasPreviewLauncher>[0]
   ): Promise<boolean> {
+    if (!workspaceFilesCapabilityEnabled(this.dependencies)) {
+      return false;
+    }
     return (
       (await this.canvasFilePreviewLaunchers.get(workspaceID)?.(target)) ===
       true
@@ -334,12 +372,14 @@ export class WorkspaceFileManagerService implements IWorkspaceFileManagerService
     const locationSections = [
       ...(await loadDesktopWorkspaceFileLocationSections({
         homeDirectory: this.dependencies.platformApi.homeDirectory,
+        runtimeMode: this.dependencies.runtimeMode,
         workspaceUserProjectService
       })),
       ...(await this.loadReferenceLocationSections(workspaceID))
     ];
     const defaultLocationId = resolveDesktopWorkspaceFileDefaultLocationId({
-      projects: workspaceUserProjectService?.getSnapshot().projects ?? []
+      projects: workspaceUserProjectService?.getSnapshot().projects ?? [],
+      runtimeMode: this.dependencies.runtimeMode
     });
     const snapshotKey = serializeWorkspaceFileLocationRefreshSnapshot({
       defaultLocationId,
@@ -441,6 +481,63 @@ export class WorkspaceFileManagerService implements IWorkspaceFileManagerService
       }
     ).report();
   }
+}
+
+function projectWorkspaceFileManagerRestoredState(
+  state: WorkspaceFileManagerPersistedState | null | undefined,
+  runtimeMode: DesktopRuntimeMode
+): WorkspaceFileManagerPersistedState | null {
+  if (!state) {
+    return null;
+  }
+  if (runtimeMode === "local") {
+    return state;
+  }
+  return {
+    ...state,
+    currentDirectoryPath: projectRemoteWorkspacePath(
+      state.currentDirectoryPath
+    ),
+    navigationBackStack: state.navigationBackStack
+      .map(projectRemoteWorkspacePathOrNull)
+      .filter((path): path is string => path !== null),
+    navigationForwardStack: state.navigationForwardStack
+      .map(projectRemoteWorkspacePathOrNull)
+      .filter((path): path is string => path !== null),
+    selectedLocationId: DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID
+  };
+}
+
+function projectRemoteWorkspacePath(path: string): string {
+  return (
+    projectRemoteWorkspacePathOrNull(path) ?? DESKTOP_WORKSPACE_FILE_REMOTE_ROOT
+  );
+}
+
+function projectRemoteWorkspacePathOrNull(path: string): string | null {
+  const normalized = path.trim().replaceAll("\\", "/").replace(/\/+$/u, "");
+  if (
+    normalized !== DESKTOP_WORKSPACE_FILE_REMOTE_ROOT &&
+    !normalized.startsWith(`${DESKTOP_WORKSPACE_FILE_REMOTE_ROOT}/`)
+  ) {
+    return null;
+  }
+  const relativePath = normalized.slice(
+    DESKTOP_WORKSPACE_FILE_REMOTE_ROOT.length
+  );
+  if (relativePath.split("/").some((segment) => segment === "..")) {
+    return null;
+  }
+  return normalized || DESKTOP_WORKSPACE_FILE_REMOTE_ROOT;
+}
+
+function workspaceFilesCapabilityEnabled(
+  dependencies: WorkspaceFileManagerServiceDependencies
+): boolean {
+  return (
+    dependencies.runtimeMode === "local" ||
+    dependencies.remoteCapabilities?.includes("files") === true
+  );
 }
 
 function resolveDesktopFileDefaultOpener(

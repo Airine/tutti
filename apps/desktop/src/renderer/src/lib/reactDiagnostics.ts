@@ -3,6 +3,26 @@ type DiagnosticConsole = Pick<
   "error" | "groupCollapsed" | "groupEnd" | "info" | "warn"
 >;
 
+export function createDiscardRendererDiagnosticConsole(): DiagnosticConsole {
+  const discard = (): void => undefined;
+  return Object.freeze({
+    error: discard,
+    groupCollapsed: discard,
+    groupEnd: discard,
+    info: discard,
+    warn: discard
+  });
+}
+
+export function resolveRendererDiagnosticConsole(
+  runtimeMode: "local" | "remote",
+  fallback: DiagnosticConsole = console
+): DiagnosticConsole {
+  return runtimeMode === "remote"
+    ? createDiscardRendererDiagnosticConsole()
+    : fallback;
+}
+
 type ReactErrorInfo = {
   componentStack?: string;
 };

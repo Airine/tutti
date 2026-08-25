@@ -1,0 +1,38 @@
+services:
+  tutti-vdi:
+    build:
+      context: ${TUTTI_VDI_POC_BUILD_CONTEXT:?VDI build context is required}
+    image: tutti-vdi-poc:local
+    container_name: tutti-vdi-poc-desktop
+    privileged: true
+    init: true
+    shm_size: 1gb
+    cpus: 4
+    mem_limit: 8g
+    pids_limit: 4096
+    ports:
+      - "127.0.0.1:${TUTTI_VDI_POC_PORT:-6901}:6901"
+    environment:
+      VNC_PW: ${TUTTI_VDI_POC_VNC_PASSWORD:?Ephemeral VNC password is required}
+      VNC_RESOLUTION: 1440x900
+      LANG: zh_CN.UTF-8
+      LC_ALL: zh_CN.UTF-8
+      GTK_IM_MODULE: fcitx
+      QT_IM_MODULE: fcitx
+      XMODIFIERS: "@im=fcitx"
+    volumes:
+      - tutti-vdi-profile:/home/kasm-user
+    healthcheck:
+      test: ["CMD", "curl", "-kfsS", "https://127.0.0.1:6901/"]
+      interval: 5s
+      timeout: 3s
+      retries: 36
+      start_period: 30s
+    stop_grace_period: 30s
+
+volumes:
+  tutti-vdi-profile:
+
+networks:
+  default:
+    name: tutti-vdi-poc

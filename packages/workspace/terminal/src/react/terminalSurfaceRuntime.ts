@@ -6,6 +6,7 @@ import { Terminal, type IBufferCell, type IBufferLine } from "@xterm/xterm";
 import type {
   TerminalPreviewChangeHandler,
   TerminalPreviewLine,
+  TerminalOutputChunk,
   TerminalPreviewSegment,
   TerminalPreviewSegmentStyle,
   TerminalPreviewSnapshot,
@@ -17,10 +18,9 @@ import { createTerminalScreenStateCache } from "../core/index.ts";
 import type { TerminalSurfaceDiagnostics } from "../core/sessionDiagnostics.ts";
 import { createTerminalFileLinkProvider } from "./terminalFileLinkProvider.ts";
 import { createTerminalImeInputGuard } from "./terminalImeInputGuard.ts";
-import { resolveTerminalSurfaceOutputPlan } from "./terminalSurfaceOutputPlan.ts";
 import { resolveTerminalSurfaceResizePlan } from "./terminalSurfaceResizePlan.ts";
 import { resolveTerminalSurfaceScreenCachePlan } from "./terminalSurfaceScreenCachePlan.ts";
-import { drainTerminalWriteBatch } from "./terminalWriteBatch.ts";
+import { createTerminalSurfaceOutputCoordinator } from "./terminalSurfaceOutputCoordinator.ts";
 import type { TerminalFindRuntime } from "./useTerminalFindController.ts";
 
 const terminalScreenStateCache = createTerminalScreenStateCache();
@@ -50,7 +50,11 @@ export interface TerminalSurfaceRuntime extends TerminalFindRuntime {
   dispose(): void;
   focus(): void;
   setTheme(theme: TerminalTheme): void;
-  syncOutput(rawOutput: string, contentEpoch: number): void;
+  syncOutput(
+    rawOutput: string,
+    contentEpoch: number,
+    outputChunks: readonly TerminalOutputChunk[]
+  ): void;
 }
 
 export function createTerminalSurfaceRuntime(input: {
@@ -65,8 +69,6 @@ export function createTerminalSurfaceRuntime(input: {
   sessionId: string;
   theme: TerminalTheme;
 }): TerminalSurfaceRuntime {
-  let contentEpoch = 0;
-  let committedRawOutput = "";
   let initialLayoutFrame: number | null = null;
   let initialLayoutTimeout: number | null = null;
   let lastSize: { cols: number; rows: number } | null = null;
@@ -77,8 +79,6 @@ export function createTerminalSurfaceRuntime(input: {
     mode: "cache" | "replace";
     remainingChunkCount: number;
   } | null = null;
-  let pendingWriteFrame: number | null = null;
-  let pendingWriteChunks: string[] = [];
   let pendingRenderedWrite: {
     bytes: number;
     mode: "append" | "cache" | "replace";
@@ -120,6 +120,19 @@ export function createTerminalSurfaceRuntime(input: {
   terminal.attachCustomKeyEventHandler((event) =>
     imeInputGuard.shouldProcessKeyEvent(event)
   );
+  const outputCoordinator = createTerminalSurfaceOutputCoordinator({
+    clearPendingReveal,
+    diagnostics: input.diagnostics,
+    maxWriteBatchBytes: input.feature.limits.maxWriteBatchBytes,
+    onReset() {
+      refreshTerminalSurface();
+      logSurfaceWrite("reset", 0, 0);
+    },
+    onWriteQueued: queueRenderedWrite,
+    outputTransform: input.feature.outputTransform,
+    sessionId: input.sessionId,
+    writer: terminal
+  });
 
   const dataSubscription = terminal.onData((data) => {
     input.onUserInput(data);
@@ -185,7 +198,7 @@ export function createTerminalSurfaceRuntime(input: {
     terminal.write(cached.serialized, () => {
       queueRenderedWrite("cache", cached.serialized.length, 0);
     });
-    committedRawOutput = cached.rawSnapshot;
+    outputCoordinator.seedCommittedRawOutput(cached.rawSnapshot);
   }
 
   return {
@@ -198,11 +211,10 @@ export function createTerminalSurfaceRuntime(input: {
       imeInputGuard.dispose();
       clearInitialLayoutSync();
       clearPendingReveal();
-      const hasPendingWrites =
-        pendingWriteFrame !== null || pendingWriteChunks.length > 0;
+      const hasPendingWrites = outputCoordinator.hasPendingWrites();
       const cachePlan = resolveTerminalSurfaceScreenCachePlan({
         hasPendingWrites,
-        rawSnapshot: committedRawOutput,
+        rawSnapshot: outputCoordinator.getCommittedRawOutput(),
         serialized: hasPendingWrites ? "" : serializeAddon.serialize()
       });
       if (cachePlan.action === "save") {
@@ -216,7 +228,7 @@ export function createTerminalSurfaceRuntime(input: {
       } else if (cachePlan.action === "remove") {
         terminalScreenStateCache.remove(input.nodeId, input.sessionId);
       }
-      clearPendingWrites();
+      outputCoordinator.clearPendingWrites();
       emitTerminalPreviewSnapshot();
       terminal.dispose();
     },
@@ -234,50 +246,10 @@ export function createTerminalSurfaceRuntime(input: {
       terminal.options.theme = resolveXtermTheme(theme);
       emitTerminalPreviewSnapshot();
     },
-    syncOutput(rawOutput, nextContentEpoch) {
-      const plan = resolveTerminalSurfaceOutputPlan({
-        committedRawOutput,
-        contentEpoch,
-        nextContentEpoch,
-        rawOutput
-      });
-      input.diagnostics.outputSync({
-        contentEpoch: nextContentEpoch,
-        nextCommittedBytes:
-          plan?.nextCommittedRawOutput.length ?? committedRawOutput.length,
-        plan: resolveOutputSyncPlan(plan),
-        previousCommittedBytes: committedRawOutput.length,
-        rawBytes: rawOutput.length,
-        writeBytes: plan?.write?.length ?? 0
-      });
-      if (!plan) {
-        return;
-      }
-      contentEpoch = plan.nextContentEpoch;
-      if (plan.reset && plan.write) {
-        replaceTerminalView(plan.write, { reset: true });
-      } else if (plan.reset) {
-        resetTerminalView();
-      }
-      if (plan.write && !plan.reset) {
-        writeToTerminal(plan.write);
-      }
-      committedRawOutput = plan.nextCommittedRawOutput;
+    syncOutput(rawOutput, nextContentEpoch, outputChunks) {
+      outputCoordinator.syncOutput(rawOutput, nextContentEpoch, outputChunks);
     }
   };
-
-  function clearPendingWrites() {
-    pendingWriteChunks = [];
-    if (pendingWriteFrame === null) {
-      return;
-    }
-    if (typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(pendingWriteFrame);
-    } else {
-      clearTimeout(pendingWriteFrame);
-    }
-    pendingWriteFrame = null;
-  }
 
   function clearInitialLayoutSync() {
     if (initialLayoutFrame !== null) {
@@ -312,72 +284,6 @@ export function createTerminalSurfaceRuntime(input: {
       pendingRevealFinalizeFrame = null;
     }
     pendingRevealWrite = null;
-  }
-
-  function flushPendingWrites() {
-    pendingWriteFrame = null;
-    const batch = drainTerminalWriteBatch(
-      pendingWriteChunks,
-      input.feature.limits.maxWriteBatchBytes
-    );
-    pendingWriteChunks = batch.remainingChunks;
-
-    if (!batch.nextWrite) {
-      return;
-    }
-    terminal.write(batch.nextWrite, () => {
-      queueRenderedWrite(
-        "append",
-        batch.nextWrite.length,
-        pendingWriteChunks.length
-      );
-      if (pendingWriteChunks.length > 0) {
-        requestWriteFlush();
-      }
-    });
-  }
-
-  function requestWriteFlush() {
-    if (pendingWriteFrame !== null) {
-      return;
-    }
-    if (typeof requestAnimationFrame === "function") {
-      pendingWriteFrame = requestAnimationFrame(flushPendingWrites);
-      return;
-    }
-    pendingWriteFrame = window.setTimeout(flushPendingWrites, 0);
-  }
-
-  function resetTerminalView() {
-    clearPendingReveal();
-    clearPendingWrites();
-    terminal.reset();
-    refreshTerminalSurface();
-    logSurfaceWrite("reset", 0, 0);
-  }
-
-  function replaceTerminalView(
-    data: string,
-    options?: {
-      reset?: boolean;
-    }
-  ) {
-    const transformed =
-      input.feature.outputTransform?.({
-        data,
-        sessionId: input.sessionId
-      }) ?? data;
-    if (transformed == null || transformed === "") {
-      return;
-    }
-    clearPendingReveal();
-    clearPendingWrites();
-    if (options?.reset) {
-      terminal.reset();
-    }
-    terminal.write(transformed, () => {
-      queueRenderedWrite("replace", transformed.length, 0);
-    });
   }
 
   function refreshTerminalSurface() {
@@ -424,23 +330,6 @@ export function createTerminalSurfaceRuntime(input: {
       resizeTerminal();
       refreshTerminalSurface();
     }, 32);
-  }
-
-  function scheduleTerminalWrite(data: string) {
-    pendingWriteChunks.push(data);
-    requestWriteFlush();
-  }
-
-  function writeToTerminal(data: string) {
-    const transformed =
-      input.feature.outputTransform?.({
-        data,
-        sessionId: input.sessionId
-      }) ?? data;
-    if (transformed == null || transformed === "") {
-      return;
-    }
-    scheduleTerminalWrite(transformed);
   }
 
   function queueRenderedWrite(
@@ -582,21 +471,6 @@ function requestTerminalFrame(callback: () => void) {
     return requestAnimationFrame(callback);
   }
   return window.setTimeout(callback, 0);
-}
-
-function resolveOutputSyncPlan(
-  plan: ReturnType<typeof resolveTerminalSurfaceOutputPlan>
-): "append" | "replace" | "reset" | "skip" {
-  if (!plan) {
-    return "skip";
-  }
-  if (plan.reset && plan.write) {
-    return "replace";
-  }
-  if (plan.reset) {
-    return "reset";
-  }
-  return "append";
 }
 
 function resolveXtermRenderDimensions(terminal: Terminal): unknown {

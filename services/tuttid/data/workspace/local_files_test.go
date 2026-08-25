@@ -489,6 +489,43 @@ func TestLocalFilesAdapterCopiesEntries(t *testing.T) {
 	}
 }
 
+func TestLocalFilesAdapterDirectoryCopyPreservesDescendantSymlinkSemantics(t *testing.T) {
+	t.Parallel()
+
+	rootDir := t.TempDir()
+	sourceDir := filepath.Join(rootDir, "source")
+	if err := os.Mkdir(sourceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(t.TempDir(), "linked.txt")
+	if err := os.WriteFile(outsideFile, []byte("local linked content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(sourceDir, "linked.txt")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	adapter := LocalFilesAdapter{}
+	entry, err := adapter.CopyEntry(
+		context.Background(),
+		localFilesRoot(rootDir),
+		"/workspace/source",
+	)
+	if err != nil {
+		t.Fatalf("CopyEntry() error = %v", err)
+	}
+	if entry.Path != "/workspace/source copy" || entry.Kind != workspacefiles.EntryKindDirectory {
+		t.Fatalf("copied entry = %#v", entry)
+	}
+	copiedContent, err := os.ReadFile(filepath.Join(rootDir, "source copy", "linked.txt"))
+	if err != nil {
+		t.Fatalf("read copied linked file: %v", err)
+	}
+	if string(copiedContent) != "local linked content" {
+		t.Fatalf("copied linked content = %q", copiedContent)
+	}
+}
+
 func TestLocalFilesAdapterUploadsFilesIntoDirectory(t *testing.T) {
 	t.Parallel()
 

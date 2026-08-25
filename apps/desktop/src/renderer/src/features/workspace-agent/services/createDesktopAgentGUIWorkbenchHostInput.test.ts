@@ -18,11 +18,29 @@ import {
   USER_PROJECT_REFERENCE_SOURCE_ID,
   WORKSPACE_FILE_SOURCE_ID
 } from "../../agent-reference-sources/index.ts";
-import { DESKTOP_WORKSPACE_FILE_HOME_LOCATION_ID } from "../../workspace-file-manager/services/desktopWorkspaceFileLocations.ts";
-import { createDesktopAgentGUIWorkbenchHostInput } from "./createDesktopAgentGUIWorkbenchHostInput.ts";
+import {
+  DESKTOP_WORKSPACE_FILE_HOME_LOCATION_ID,
+  DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID
+} from "../../workspace-file-manager/services/desktopWorkspaceFileLocations.ts";
+import { createDesktopAgentGUIWorkbenchHostInput as createDesktopAgentGUIWorkbenchHostInputBase } from "./createDesktopAgentGUIWorkbenchHostInput.ts";
 import type { IWorkspaceAgentActivityService } from "./workspaceAgentActivityService.interface.ts";
 
 const workspaceId = "workspace-1";
+
+type CreateDesktopAgentGUIWorkbenchHostInput = Parameters<
+  typeof createDesktopAgentGUIWorkbenchHostInputBase
+>[0];
+
+function createDesktopAgentGUIWorkbenchHostInput(
+  input: Omit<CreateDesktopAgentGUIWorkbenchHostInput, "runtimeMode"> & {
+    runtimeMode?: CreateDesktopAgentGUIWorkbenchHostInput["runtimeMode"];
+  }
+) {
+  return createDesktopAgentGUIWorkbenchHostInputBase({
+    ...input,
+    runtimeMode: input.runtimeMode ?? "local"
+  });
+}
 
 function createLegacyAgentReporterService(
   reporterCalls: ReporterEventInput[][]
@@ -133,6 +151,25 @@ test("desktop agent GUI workbench host input reuses workspace runtime services",
     secondHostInput.agentQueuedPromptRuntime,
     firstHostInput.agentQueuedPromptRuntime
   );
+
+  const remoteHostInput = createDesktopAgentGUIWorkbenchHostInput({
+    hostFilesApi: createHostFilesApi(),
+    tuttidClient: createTuttidClient(),
+    platformApi: createPlatformApi(),
+    richTextAtService: createRichTextAtService({ providers: [] }),
+    runtimeApi: createRuntimeApi(),
+    runtimeMode: "remote",
+    workspaceAgentActivityService: activityService,
+    workspaceId
+  });
+  assert.notEqual(
+    remoteHostInput.agentActivityRuntime,
+    firstHostInput.agentActivityRuntime
+  );
+  assert.deepEqual(remoteHostInput.agentActivityRuntime.capabilities, {
+    canImportExternalSessions: false,
+    canUploadAttachment: false
+  });
 });
 
 test("desktop agent GUI host input drains queued prompts without mounted agent GUI panels", async () => {
@@ -733,6 +770,62 @@ test("desktop agent GUI resolves dropped system files as host-local references",
   assert.deepEqual(resolvedFiles, [[droppedFileA, droppedFileB]]);
 });
 
+test("desktop agent GUI removes local references and git access without remote capabilities", async () => {
+  const requests: unknown[] = [];
+  let droppedPathReads = 0;
+  const hostInput = createDesktopAgentGUIWorkbenchHostInput({
+    agentHostApi: { meta: { workspaceId } } as unknown as AgentHostInputApi,
+    hostFilesApi: createHostFilesApi(),
+    platformApi: createPlatformApi({
+      resolveDroppedPaths() {
+        droppedPathReads += 1;
+        return ["/Users/local/secret.txt"];
+      }
+    }),
+    remoteCapabilities: ["agent"],
+    richTextAtService: createRichTextAtService({ requests }),
+    runtimeApi: createRuntimeApi(),
+    runtimeMode: "remote",
+    tuttidClient: createTuttidClient(),
+    workspaceAgentActivityService: createWorkspaceAgentActivityService([]),
+    workspaceId
+  });
+
+  assert.deepEqual(requests, [
+    {
+      capabilities: ["agent-session", "agent-target"],
+      surface: "composer",
+      target: "agent-gui",
+      workspaceId
+    }
+  ]);
+  assert.deepEqual(
+    await hostInput.resolveDroppedFileReferences([
+      new File(["secret"], "secret.txt")
+    ]),
+    []
+  );
+  assert.equal(droppedPathReads, 0);
+  assert.deepEqual(
+    await hostInput.onRequestGitBranches({ workingDirectory: "/workspace" }),
+    { branches: [], currentBranch: null }
+  );
+  assert.deepEqual(hostInput.agentActivityRuntime.capabilities, {
+    canImportExternalSessions: false,
+    canUploadAttachment: false
+  });
+  assert.equal(
+    hostInput.agentActivityRuntime.promptContentUploadSupport?.file,
+    false
+  );
+  assert.equal(
+    hostInput.agentActivityRuntime.promptContentUploadSupport?.image,
+    false
+  );
+  assert.equal(hostInput.agentActivityRuntime.uploadPromptContent, undefined);
+  assert.equal(hostInput.agentActivityRuntime.readPromptAsset, undefined);
+});
+
 test("desktop agent GUI workbench host input creates the default agent host api", async () => {
   const hostInput = createDesktopAgentGUIWorkbenchHostInput({
     hostFilesApi: createHostFilesApi(),
@@ -931,6 +1024,43 @@ test("desktop agent GUI workbench host input falls back to local home reference 
       sourceId: WORKSPACE_FILE_SOURCE_ID,
       params: {
         locationId: DESKTOP_WORKSPACE_FILE_HOME_LOCATION_ID
+      }
+    }
+  );
+});
+
+test("desktop agent GUI workbench host input exposes only the fixed Remote workspace reference", async () => {
+  const hostInput = createDesktopAgentGUIWorkbenchHostInput({
+    hostFilesApi: createHostFilesApi(),
+    remoteCapabilities: ["agent", "files"],
+    tuttidClient: createTuttidClient(),
+    platformApi: createPlatformApi({ homeDirectory: "/Users/local/secret" }),
+    richTextAtService: createRichTextAtService(),
+    runtimeApi: createRuntimeApi(),
+    runtimeMode: "remote",
+    workspaceAgentActivityService: createWorkspaceAgentActivityService([]),
+    workspaceUserProjectService: createWorkspaceUserProjectService([
+      userProject("client-project", "/Users/local/project", "Client project")
+    ]),
+    workspaceId
+  });
+
+  assert.deepEqual(
+    (
+      await hostInput.referenceSourceAggregator.listSources({ workspaceId })
+    ).map((source) => source.sourceId),
+    [WORKSPACE_FILE_SOURCE_ID]
+  );
+  assert.deepEqual(
+    hostInput.resolveWorkspaceReferenceInitialTarget({
+      activeConversation: null,
+      composerSelectedProjectPath: "/Users/local/project",
+      userProjects: []
+    }),
+    {
+      sourceId: WORKSPACE_FILE_SOURCE_ID,
+      params: {
+        locationId: DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID
       }
     }
   );
@@ -1885,7 +2015,8 @@ function createRuntimeApi(
     async getBackendConfig() {
       return {
         accessToken: "token-1",
-        baseUrl: "http://127.0.0.1:4000"
+        baseUrl: "http://127.0.0.1:4000",
+        mode: "local"
       };
     },
     async getBusinessEventStreamUrl() {

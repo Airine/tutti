@@ -1072,6 +1072,27 @@ func (e IssueManagerTaskContextRefParentKind) Valid() bool {
 	}
 }
 
+// Defines values for ManagedModelProviderID.
+const (
+	Agnes     ManagedModelProviderID = "agnes"
+	Anthropic ManagedModelProviderID = "anthropic"
+	Openai    ManagedModelProviderID = "openai"
+)
+
+// Valid indicates whether the value is a known member of the ManagedModelProviderID enum.
+func (e ManagedModelProviderID) Valid() bool {
+	switch e {
+	case Agnes:
+		return true
+	case Anthropic:
+		return true
+	case Openai:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PermissionModeSemantic.
 const (
 	AcceptEdits    PermissionModeSemantic = "accept-edits"
@@ -1636,15 +1657,36 @@ func (e WorkspaceFileUploadConflictKind) Valid() bool {
 	}
 }
 
+// Defines values for WorkspaceGitDiffStatus.
+const (
+	WorkspaceGitDiffStatusNotGitRepo WorkspaceGitDiffStatus = "not-git-repo"
+	WorkspaceGitDiffStatusReady      WorkspaceGitDiffStatus = "ready"
+	WorkspaceGitDiffStatusTooLarge   WorkspaceGitDiffStatus = "too-large"
+)
+
+// Valid indicates whether the value is a known member of the WorkspaceGitDiffStatus enum.
+func (e WorkspaceGitDiffStatus) Valid() bool {
+	switch e {
+	case WorkspaceGitDiffStatusNotGitRepo:
+		return true
+	case WorkspaceGitDiffStatusReady:
+		return true
+	case WorkspaceGitDiffStatusTooLarge:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WorkspaceGitPatchErrorCode.
 const (
-	NotGitRepo WorkspaceGitPatchErrorCode = "not-git-repo"
+	WorkspaceGitPatchErrorCodeNotGitRepo WorkspaceGitPatchErrorCode = "not-git-repo"
 )
 
 // Valid indicates whether the value is a known member of the WorkspaceGitPatchErrorCode enum.
 func (e WorkspaceGitPatchErrorCode) Valid() bool {
 	switch e {
-	case NotGitRepo:
+	case WorkspaceGitPatchErrorCodeNotGitRepo:
 		return true
 	default:
 		return false
@@ -1653,19 +1695,19 @@ func (e WorkspaceGitPatchErrorCode) Valid() bool {
 
 // Defines values for WorkspaceGitPatchStatus.
 const (
-	Error          WorkspaceGitPatchStatus = "error"
-	PartialSuccess WorkspaceGitPatchStatus = "partial-success"
-	Success        WorkspaceGitPatchStatus = "success"
+	WorkspaceGitPatchStatusError          WorkspaceGitPatchStatus = "error"
+	WorkspaceGitPatchStatusPartialSuccess WorkspaceGitPatchStatus = "partial-success"
+	WorkspaceGitPatchStatusSuccess        WorkspaceGitPatchStatus = "success"
 )
 
 // Valid indicates whether the value is a known member of the WorkspaceGitPatchStatus enum.
 func (e WorkspaceGitPatchStatus) Valid() bool {
 	switch e {
-	case Error:
+	case WorkspaceGitPatchStatusError:
 		return true
-	case PartialSuccess:
+	case WorkspaceGitPatchStatusPartialSuccess:
 		return true
-	case Success:
+	case WorkspaceGitPatchStatusSuccess:
 		return true
 	default:
 		return false
@@ -1762,6 +1804,36 @@ func (e WorkspaceTerminalStatus) Valid() bool {
 	case WorkspaceTerminalStatusRunning:
 		return true
 	case WorkspaceTerminalStatusStarting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WorkspaceTerminalStreamEventType.
+const (
+	WorkspaceTerminalStreamEventTypeError    WorkspaceTerminalStreamEventType = "error"
+	WorkspaceTerminalStreamEventTypeExit     WorkspaceTerminalStreamEventType = "exit"
+	WorkspaceTerminalStreamEventTypeGap      WorkspaceTerminalStreamEventType = "gap"
+	WorkspaceTerminalStreamEventTypeMetadata WorkspaceTerminalStreamEventType = "metadata"
+	WorkspaceTerminalStreamEventTypeOutput   WorkspaceTerminalStreamEventType = "output"
+	WorkspaceTerminalStreamEventTypeState    WorkspaceTerminalStreamEventType = "state"
+)
+
+// Valid indicates whether the value is a known member of the WorkspaceTerminalStreamEventType enum.
+func (e WorkspaceTerminalStreamEventType) Valid() bool {
+	switch e {
+	case WorkspaceTerminalStreamEventTypeError:
+		return true
+	case WorkspaceTerminalStreamEventTypeExit:
+		return true
+	case WorkspaceTerminalStreamEventTypeGap:
+		return true
+	case WorkspaceTerminalStreamEventTypeMetadata:
+		return true
+	case WorkspaceTerminalStreamEventTypeOutput:
+		return true
+	case WorkspaceTerminalStreamEventTypeState:
 		return true
 	default:
 		return false
@@ -1914,15 +1986,17 @@ type AgentActivityTurnLifecycle struct {
 	Settling         *bool                          `json:"settling,omitempty"`
 }
 
-// AgentPromptContentBlock defines model for AgentPromptContentBlock.
+// AgentPromptContentBlock Text is supported in all runtimes. Image, skill, and mention prompt items are Local-runtime features; fixed-assignment runtimes reject them with `agent_session_feature_denied` until an explicit assignment-scoped capability and asset/reference contract exists. Inline image data is base64; each image and the combined inline image data in one request are limited to 20 MiB decoded.
 type AgentPromptContentBlock struct {
-	AttachmentId *string                          `json:"attachmentId,omitempty"`
-	Data         *string                          `json:"data,omitempty"`
-	MimeType     *AgentPromptContentBlockMimeType `json:"mimeType,omitempty"`
-	Name         *string                          `json:"name,omitempty"`
-	Path         *string                          `json:"path,omitempty"`
-	Text         *string                          `json:"text,omitempty"`
-	Type         AgentPromptContentBlockType      `json:"type"`
+	AttachmentId *string `json:"attachmentId,omitempty"`
+
+	// Data Base64 image bytes. The daemon also enforces a 20 MiB decoded aggregate across all inline images in the request.
+	Data     *string                          `json:"data,omitempty"`
+	MimeType *AgentPromptContentBlockMimeType `json:"mimeType,omitempty"`
+	Name     *string                          `json:"name,omitempty"`
+	Path     *string                          `json:"path,omitempty"`
+	Text     *string                          `json:"text,omitempty"`
+	Type     AgentPromptContentBlockType      `json:"type"`
 }
 
 // AgentPromptContentBlockMimeType defines model for AgentPromptContentBlock.MimeType.
@@ -3191,6 +3265,12 @@ type ListAgentTargetsResponse struct {
 	Targets []AgentTarget `json:"targets"`
 }
 
+// ListManagedModelProviderModelsRequest defines model for ListManagedModelProviderModelsRequest.
+type ListManagedModelProviderModelsRequest struct {
+	ApiKey  *string `json:"apiKey,omitempty"`
+	BaseUrl *string `json:"baseUrl,omitempty"`
+}
+
 // ListWorkspacesResponse defines model for ListWorkspacesResponse.
 type ListWorkspacesResponse struct {
 	TotalCount int                `json:"totalCount"`
@@ -3202,6 +3282,48 @@ type LoadLocalWorkspaceAppRequest struct {
 	// RestartRunning Restart the app runtime if it is already running.
 	RestartRunning *bool  `json:"restartRunning,omitempty"`
 	SourceDir      string `json:"sourceDir"`
+}
+
+// ManagedModel defines model for ManagedModel.
+type ManagedModel struct {
+	Id       string                 `json:"id"`
+	Name     string                 `json:"name"`
+	Provider ManagedModelProviderID `json:"provider"`
+}
+
+// ManagedModelProviderConfig defines model for ManagedModelProviderConfig.
+type ManagedModelProviderConfig struct {
+	ApiKey      *string                `json:"apiKey,omitempty"`
+	BaseUrl     *string                `json:"baseUrl,omitempty"`
+	Enabled     bool                   `json:"enabled"`
+	HasApiKey   bool                   `json:"hasApiKey"`
+	Models      []ManagedModel         `json:"models"`
+	Provider    ManagedModelProviderID `json:"provider"`
+	UpdatedAt   time.Time              `json:"updatedAt"`
+	WorkspaceId string                 `json:"workspaceId"`
+}
+
+// ManagedModelProviderID defines model for ManagedModelProviderID.
+type ManagedModelProviderID string
+
+// ManagedModelProviderListResponse defines model for ManagedModelProviderListResponse.
+type ManagedModelProviderListResponse struct {
+	Providers []ManagedModelProviderConfig `json:"providers"`
+}
+
+// ManagedModelProviderModelsResponse defines model for ManagedModelProviderModelsResponse.
+type ManagedModelProviderModelsResponse struct {
+	Models *[]ManagedModel `json:"models"`
+}
+
+// ManagedModelProviderOperationResponse defines model for ManagedModelProviderOperationResponse.
+type ManagedModelProviderOperationResponse struct {
+	Ok bool `json:"ok"`
+}
+
+// ManagedModelProviderResponse defines model for ManagedModelProviderResponse.
+type ManagedModelProviderResponse struct {
+	Provider ManagedModelProviderConfig `json:"provider"`
 }
 
 // MoveWorkspaceFileEntryRequest defines model for MoveWorkspaceFileEntryRequest.
@@ -3266,6 +3388,14 @@ type PublishWorkspaceAppFactoryJobResponse struct {
 // PutDesktopPreferencesRequest defines model for PutDesktopPreferencesRequest.
 type PutDesktopPreferencesRequest struct {
 	Preferences DesktopPreferences `json:"preferences"`
+}
+
+// PutManagedModelProviderRequest defines model for PutManagedModelProviderRequest.
+type PutManagedModelProviderRequest struct {
+	ApiKey  *string        `json:"apiKey,omitempty"`
+	BaseUrl *string        `json:"baseUrl,omitempty"`
+	Enabled bool           `json:"enabled"`
+	Models  []ManagedModel `json:"models"`
 }
 
 // PutWorkspaceWorkbenchRequest defines model for PutWorkspaceWorkbenchRequest.
@@ -4008,6 +4138,18 @@ type WorkspaceFileUploadConflict struct {
 // WorkspaceFileUploadConflictKind defines model for WorkspaceFileUploadConflictKind.
 type WorkspaceFileUploadConflictKind string
 
+// WorkspaceGitDiffResponse defines model for WorkspaceGitDiffResponse.
+type WorkspaceGitDiffResponse struct {
+	Root           *string                `json:"root"`
+	StagedPatch    string                 `json:"stagedPatch"`
+	Status         WorkspaceGitDiffStatus `json:"status"`
+	UnstagedPatch  string                 `json:"unstagedPatch"`
+	UntrackedPaths []string               `json:"untrackedPaths"`
+}
+
+// WorkspaceGitDiffStatus defines model for WorkspaceGitDiffStatus.
+type WorkspaceGitDiffStatus string
+
 // WorkspaceGitPatchErrorCode defines model for WorkspaceGitPatchErrorCode.
 type WorkspaceGitPatchErrorCode string
 
@@ -4112,6 +4254,10 @@ type WorkspaceTerminalSession struct {
 
 // WorkspaceTerminalSnapshot defines model for WorkspaceTerminalSnapshot.
 type WorkspaceTerminalSnapshot struct {
+	// BytesBase64 Base64-encoded authoritative raw PTY bytes. Clients must prefer this field over data when it is present.
+	BytesBase64 *string `json:"bytesBase64,omitempty"`
+
+	// Data Compatibility text projection of the terminal snapshot. When bytesBase64 is present, bytesBase64 is the authoritative byte-exact payload.
 	Data      string `json:"data"`
 	FromSeq   *int64 `json:"fromSeq,omitempty"`
 	ToSeq     *int64 `json:"toSeq,omitempty"`
@@ -4126,6 +4272,31 @@ type WorkspaceTerminalSnapshotResponse struct {
 
 // WorkspaceTerminalStatus defines model for WorkspaceTerminalStatus.
 type WorkspaceTerminalStatus string
+
+// WorkspaceTerminalStreamEvent Server-to-client JSON frame sent after the terminal WebSocket upgrade.
+type WorkspaceTerminalStreamEvent struct {
+	// BytesBase64 Base64-encoded authoritative raw PTY bytes. This field is emitted only for output events; clients must prefer it over data when present.
+	BytesBase64 *string `json:"bytesBase64,omitempty"`
+	Code        *int    `json:"code,omitempty"`
+	Cwd         *string `json:"cwd,omitempty"`
+
+	// Data Compatibility text projection for output events. When bytesBase64 is present, bytesBase64 is the authoritative byte-exact payload.
+	Data        *string                          `json:"data,omitempty"`
+	Error       *string                          `json:"error,omitempty"`
+	FromSeq     *int64                           `json:"fromSeq,omitempty"`
+	ProfileId   *string                          `json:"profileId,omitempty"`
+	RuntimeKind *WorkspaceTerminalRuntimeKind    `json:"runtimeKind,omitempty"`
+	Seq         *int64                           `json:"seq,omitempty"`
+	SessionId   string                           `json:"sessionId"`
+	Signal      *string                          `json:"signal,omitempty"`
+	Status      *WorkspaceTerminalStatus         `json:"status,omitempty"`
+	Title       *string                          `json:"title,omitempty"`
+	ToSeq       *int64                           `json:"toSeq,omitempty"`
+	Type        WorkspaceTerminalStreamEventType `json:"type"`
+}
+
+// WorkspaceTerminalStreamEventType defines model for WorkspaceTerminalStreamEventType.
+type WorkspaceTerminalStreamEventType string
 
 // WorkspaceWorkbenchResponse defines model for WorkspaceWorkbenchResponse.
 type WorkspaceWorkbenchResponse struct {
@@ -4224,6 +4395,9 @@ type WorkspaceID = string
 
 // InvalidRequestError defines model for InvalidRequestError.
 type InvalidRequestError = ApiErrorResponse
+
+// ManagedCredentialsError defines model for ManagedCredentialsError.
+type ManagedCredentialsError = ApiErrorResponse
 
 // MethodNotAllowedError defines model for MethodNotAllowedError.
 type MethodNotAllowedError = ApiErrorResponse
@@ -4608,6 +4782,12 @@ type CreateWorkspaceIssueTaskRunJSONRequestBody = CreateIssueManagerRunRequest
 
 // CompleteWorkspaceIssueTaskRunJSONRequestBody defines body for CompleteWorkspaceIssueTaskRun for application/json ContentType.
 type CompleteWorkspaceIssueTaskRunJSONRequestBody = CompleteIssueManagerRunRequest
+
+// PutManagedModelProviderJSONRequestBody defines body for PutManagedModelProvider for application/json ContentType.
+type PutManagedModelProviderJSONRequestBody = PutManagedModelProviderRequest
+
+// ListManagedModelProviderModelsJSONRequestBody defines body for ListManagedModelProviderModels for application/json ContentType.
+type ListManagedModelProviderModelsJSONRequestBody = ListManagedModelProviderModelsRequest
 
 // CreateWorkspaceTerminalJSONRequestBody defines body for CreateWorkspaceTerminal for application/json ContentType.
 type CreateWorkspaceTerminalJSONRequestBody = CreateWorkspaceTerminalRequest

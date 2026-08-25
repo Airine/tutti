@@ -14,6 +14,14 @@ func NewNexightAdapter(transport ProcessTransport) *standardACPAdapter {
 }
 
 func NewNexightAdapterWithHostMetadata(transport ProcessTransport, host HostMetadata) *standardACPAdapter {
+	return newNexightAdapterWithHostMetadataAndCommandResolver(transport, host, nil)
+}
+
+func newNexightAdapterWithHostMetadataAndCommandResolver(
+	transport ProcessTransport,
+	host HostMetadata,
+	commandResolver ProviderCommandResolver,
+) *standardACPAdapter {
 	return &standardACPAdapter{
 		config: standardACPConfig{
 			provider:            ProviderNexight,
@@ -25,6 +33,7 @@ func NewNexightAdapterWithHostMetadata(transport ProcessTransport, host HostMeta
 			permissionModeID:    codexACPModeID,
 			initializeParams:    func() map[string]any { return defaultACPInitializeParams(host) },
 			env:                 func(session Session) []string { return standardACPEnv(session, host) },
+			commandResolver:     commandResolver,
 			// nexight-acp is codex-acp derived: transport retry/fallback text
 			// arrives as ordinary chunks and stderr logs, so keep the notice
 			// projection the old CodexAdapter provided.

@@ -56,6 +56,7 @@ import {
   createWorkspaceWorkbenchShellRuntimeController,
   type WorkspaceWorkbenchShellRuntimeController
 } from "../services/workspaceWorkbenchShellRuntimeController";
+import { createDeferredWorkspaceWorkbenchShellRuntimeDispose } from "../services/deferredWorkspaceWorkbenchShellRuntimeDispose.ts";
 import type { WorkspaceWorkbenchCapabilitySettingsTarget } from "../services/workspaceWorkbenchHostService.interface";
 import type {
   WorkspaceMissionControlOpenRequest,
@@ -252,6 +253,13 @@ export function useWorkspaceWorkbenchShellRuntime({
       });
   }
   const shellRuntimeController = shellRuntimeControllerRef.current;
+  const shellRuntimeDispose = useMemo(
+    () =>
+      createDeferredWorkspaceWorkbenchShellRuntimeDispose(
+        shellRuntimeController.dispose
+      ),
+    [shellRuntimeController]
+  );
   const shellRuntimeSnapshot = useSyncExternalStore(
     shellRuntimeController.subscribe,
     shellRuntimeController.getSnapshot,
@@ -404,8 +412,9 @@ export function useWorkspaceWorkbenchShellRuntime({
   ]);
 
   useEffect(() => {
-    return shellRuntimeController.dispose;
-  }, [shellRuntimeController.dispose]);
+    shellRuntimeDispose.cancel();
+    return shellRuntimeDispose.schedule;
+  }, [shellRuntimeDispose]);
 
   useEffect(() => {
     return () => {

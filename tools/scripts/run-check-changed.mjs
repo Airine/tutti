@@ -15,6 +15,7 @@ import {
   isBuiltinGenerateRequired,
   resolveGoValidationTargets
 } from "./run-check-changed-targets.mjs";
+import { listWorkspacePackageManifestPaths } from "./workspace-package-manifests.mjs";
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = join(scriptDirectory, "..", "..");
@@ -390,13 +391,7 @@ function listChangedFiles(ref) {
 }
 
 function loadPackageInfos() {
-  return gitLines([
-    "ls-files",
-    "apps/*/package.json",
-    "packages/*/*/package.json",
-    "services/tuttid/builtin-apps/*/package.json",
-    "tools/fixtures/*/package.json"
-  ])
+  return listWorkspacePackageManifestPaths({ workspaceRoot })
     .map((packageJsonPath) => {
       const packageJson = JSON.parse(
         readFileSync(join(workspaceRoot, packageJsonPath), "utf8")

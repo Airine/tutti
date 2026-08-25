@@ -60,6 +60,7 @@ import {
 import type { DesktopLocale } from "../shared/i18n/index.ts";
 import type { DesktopLogger } from "./logging.ts";
 import { resolveDesktopDefaultsFromEnv } from "./defaults.ts";
+import type { DesktopRuntimeMode } from "../shared/contracts/runtime.ts";
 
 const updateChannelDefaultMigrationID =
   "desktop-update-channel-default-stable-v1";
@@ -111,6 +112,7 @@ export interface CreateDesktopHostPreferencesOptions {
   fallbackLocale: DesktopLocale;
   logger: DesktopLogger;
   migrationStateRootDir?: string;
+  runtimeMode?: DesktopRuntimeMode;
   tuttidClient: Pick<
     TuttidClient,
     "getDesktopPreferences" | "putDesktopPreferences"
@@ -513,7 +515,11 @@ async function migrateInitializedDesktopPreferences(
   const normalizedWorkbenchShortcuts = normalizeDesktopWorkbenchShortcuts(
     preferences.workbenchShortcuts
   );
-  if (preferences.updateChannel !== "rc" || defaultUpdateChannel !== "stable") {
+  if (
+    options.runtimeMode === "remote" ||
+    preferences.updateChannel !== "rc" ||
+    defaultUpdateChannel !== "stable"
+  ) {
     if (
       preferences.minimizeAnimation === normalizedMinimizeAnimation &&
       preferences.agentConversationDetailMode ===

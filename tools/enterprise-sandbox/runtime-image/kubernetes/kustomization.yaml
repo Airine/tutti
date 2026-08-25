@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - runtime.yaml
+configMapGenerator:
+  - name: assignment-vm-bootstrap
+    namespace: tutti-assignment-local-demo-runtime
+    files:
+      - bootstrap.sh
+      - scripts/runtime-images-load.sh
+      - scripts/workspace-init.sh
+      - units/tutti-llm-proxy.service
+      - units/tutti-preview.service
+      - units/tutti-rootless-docker.service
+      - units/tutti-runnerd.service
+      - units/tutti-runtime-images.service
+      - units/tutti-workspace-init.service
+      - units/tuttid.service
+generatorOptions:
+  disableNameSuffixHash: true
+  labels:
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+  annotations:
+    tutti.singularity-x.ai/profile: development-emulation

@@ -8,6 +8,7 @@ import type {
   AgentActivitySnapshot
 } from "@tutti-os/agent-activity-core";
 import type { DesktopHostFilesApi, DesktopRuntimeApi } from "@preload/types";
+import type { DesktopRuntimeMode } from "@shared/contracts/runtime";
 import type { IReporterService } from "../../analytics/services/reporterService.interface.ts";
 import { AgentConversationPinnedReporter } from "../../analytics/reporters/agent-conversation-pinned/agentConversationPinnedReporter.ts";
 import { AgentConversationUnpinnedReporter } from "../../analytics/reporters/agent-conversation-unpinned/agentConversationUnpinnedReporter.ts";
@@ -51,6 +52,7 @@ interface CreateDesktopAgentActivityRuntimeOptions {
     DesktopRuntimeApi,
     "logRendererDiagnostic" | "logTerminalDiagnostic"
   >;
+  runtimeMode?: DesktopRuntimeMode;
   warmupOpenclawGateway?: AgentActivityRuntime["warmupOpenclawGateway"];
   workspaceUserProjectService?: Pick<
     IWorkspaceUserProjectService,
@@ -165,9 +167,20 @@ export function createDesktopAgentActivityRuntime(
     reporterNow: options.reporterNow,
     reporterService: options.reporterService
   });
-  const archiveAgentPromptFile = options.hostFilesApi?.archiveAgentPromptFile;
-  const readLocalPreviewFile = options.hostFilesApi?.readLocalPreviewFile;
+  const runtimeMode = options.runtimeMode ?? "local";
+  const localHostFilesApi =
+    runtimeMode === "local" ? options.hostFilesApi : undefined;
+  const archiveAgentPromptFile = localHostFilesApi?.archiveAgentPromptFile;
+  const readLocalPreviewFile = localHostFilesApi?.readLocalPreviewFile;
   return {
+    ...(runtimeMode === "remote"
+      ? {
+          capabilities: {
+            canImportExternalSessions: false,
+            canUploadAttachment: false
+          }
+        }
+      : {}),
     promptContentUploadSupport: {
       file: Boolean(archiveAgentPromptFile),
       image: Boolean(archiveAgentPromptFile)

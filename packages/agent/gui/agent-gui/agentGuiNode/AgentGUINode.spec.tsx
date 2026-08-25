@@ -21,7 +21,7 @@ import type { AgentActivitySnapshot } from "@tutti-os/agent-activity-core";
 import { MANAGED_AGENT_ICON_URLS } from "../../shared/managedAgentIcons";
 import { AgentActivityHostProvider } from "../../agentActivityHost";
 import type { AgentActivityRuntime } from "../../agentActivityRuntime";
-import { AgentGUINode } from "./AgentGUINode";
+import { AgentGUINode, buildAgentHomeSuggestions } from "./AgentGUINode";
 import { getAgentEnvPanelStore } from "../../shared/agentEnv/agentEnvPanelStore";
 import { getWorkspaceSettingsPanelStore } from "../../shared/workspaceSettingsPanel/workspaceSettingsPanelStore";
 import {
@@ -837,6 +837,21 @@ describe("AgentGUINode", () => {
         }
       }
     });
+  });
+
+  it("omits the external-session import suggestion when the host disables it", () => {
+    const translate = (key: string): string => key;
+
+    expect(
+      buildAgentHomeSuggestions(translate, "room-1", [], false).map(
+        (suggestion) => suggestion.id
+      )
+    ).not.toContain("import-session");
+    expect(
+      buildAgentHomeSuggestions(translate, "room-1", [], true).map(
+        (suggestion) => suggestion.id
+      )
+    ).toContain("import-session");
   });
 
   it("keeps the conversations section visible when there are no sessions", () => {

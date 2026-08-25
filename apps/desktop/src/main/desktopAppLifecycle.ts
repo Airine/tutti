@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { desktopIpcChannels } from "../shared/contracts/ipc.ts";
 import type { WorkspaceLaunch } from "./host/workspaceLaunch";
 import type { DesktopLogger } from "./logging";
-import type { TuttidManager } from "./daemon/tuttidManager";
+import type { DesktopBackendRuntime } from "./desktopBackendRuntime.ts";
 import type { AppUpdateService } from "./update/appUpdateService";
 
 const require = createRequire(import.meta.url);
@@ -15,7 +15,12 @@ interface DesktopElectronApp {
 interface DesktopElectronBrowserWindow {
   getAllWindows(): Array<{
     destroy(): void;
-    webContents?: {
+    focus(): void;
+    isDestroyed(): boolean;
+    isMinimized(): boolean;
+    restore(): void;
+    show(): void;
+    webContents: {
       isDestroyed(): boolean;
       send(channel: string): void;
     };
@@ -28,10 +33,13 @@ interface DesktopElectronModule {
 }
 
 export interface DesktopAppLifecycleDependencies {
+  backendRuntime: Pick<DesktopBackendRuntime, "mode" | "stop"> & {
+    refreshRendererSession?: () => Promise<void>;
+  };
   disposables?: readonly DesktopAppLifecycleDisposable[];
   logger: DesktopLogger;
-  tuttid: TuttidManager;
   updateService: AppUpdateService;
+  waitForRemoteAuthorizationCleanup?: () => Promise<void>;
   workspaceLaunch: WorkspaceLaunch;
 }
 
@@ -48,7 +56,7 @@ export interface DesktopAppLifecycleHandlers {
 
 export interface DesktopAppLifecycleRuntime {
   destroyAllWindows(): void;
-  getWindowCount(): number;
+  restorePrimaryWindow(): boolean;
   quit(): void;
   showQuitShortcutToast(): void;
 }
@@ -99,47 +107,132 @@ export function createDesktopAppLifecycleHandlers(
   deps: DesktopAppLifecycleDependencies,
   runtime: DesktopAppLifecycleRuntime = createElectronDesktopAppLifecycleRuntime()
 ): DesktopAppLifecycleHandlers {
-  let isStoppingDaemon = false;
+  let isStoppingBackend = false;
+  let quitReady = false;
+  let disposablesReleased = false;
+  let activationPromise: Promise<void> | null = null;
+
+  const releaseDisposables = (): void => {
+    if (disposablesReleased) {
+      return;
+    }
+    disposablesReleased = true;
+    for (const disposable of deps.disposables ?? []) {
+      try {
+        disposable.dispose();
+      } catch (error) {
+        deps.logger.error("desktop lifecycle disposable cleanup failed", {
+          error: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }
+  };
 
   return {
     activate() {
-      if (runtime.getWindowCount() === 0) {
-        void deps.workspaceLaunch.openStartupWindow();
+      if (activationPromise) {
+        return;
       }
+      activationPromise = (async () => {
+        if (deps.backendRuntime.mode === "remote") {
+          await deps.backendRuntime.refreshRendererSession?.();
+        }
+        if (runtime.restorePrimaryWindow()) {
+          return;
+        }
+        await deps.workspaceLaunch.openStartupWindow();
+      })()
+        .catch((error: unknown) => {
+          deps.logger.warn("failed to reopen desktop startup window", {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        })
+        .finally(() => {
+          activationPromise = null;
+        });
     },
 
     beforeQuit(event) {
-      if (isStoppingDaemon) {
+      if (quitReady) {
+        return;
+      }
+      event.preventDefault();
+      if (isStoppingBackend) {
         return;
       }
 
       const isUpdateInstall = deps.updateService.isQuitAndInstallPending();
-      isStoppingDaemon = true;
-      event.preventDefault();
+      isStoppingBackend = true;
       deps.logger.info(
         isUpdateInstall
           ? "desktop app before quit for update install"
           : "desktop app before quit"
       );
       void (async () => {
+        let stopPromise: Promise<void> | undefined;
         try {
-          await deps.tuttid.stop();
+          stopPromise = deps.backendRuntime.stop();
         } catch (error: unknown) {
-          deps.logger.error("failed to stop managed tuttid during quit", {
-            error: error instanceof Error ? error.message : String(error)
-          });
+          deps.logger.error(
+            deps.backendRuntime.mode === "local"
+              ? "failed to stop managed tuttid during quit"
+              : "failed to stop remote desktop backend during quit",
+            {
+              error: error instanceof Error ? error.message : String(error)
+            }
+          );
         }
 
-        runtime.destroyAllWindows();
+        if (deps.backendRuntime.mode === "remote") {
+          releaseDisposables();
+          runtime.destroyAllWindows();
+        }
+        if (stopPromise) {
+          try {
+            await stopPromise;
+          } catch (error: unknown) {
+            deps.logger.error(
+              deps.backendRuntime.mode === "local"
+                ? "failed to stop managed tuttid during quit"
+                : "failed to stop remote desktop backend during quit",
+              {
+                error: error instanceof Error ? error.message : String(error)
+              }
+            );
+          }
+        }
+        if (
+          deps.backendRuntime.mode === "remote" &&
+          deps.waitForRemoteAuthorizationCleanup
+        ) {
+          try {
+            await deps.waitForRemoteAuthorizationCleanup();
+          } catch (error: unknown) {
+            deps.logger.error(
+              "failed to finish remote authorization cleanup during quit",
+              {
+                error: error instanceof Error ? error.message : String(error)
+              }
+            );
+          }
+        }
+        if (deps.backendRuntime.mode === "local") {
+          runtime.destroyAllWindows();
+        }
+        quitReady = true;
         runtime.quit();
       })();
     },
 
     willQuit() {
-      for (const disposable of deps.disposables ?? []) {
-        disposable.dispose();
+      releaseDisposables();
+      try {
+        deps.updateService.dispose();
+      } catch (error) {
+        deps.logger.error("desktop update service cleanup failed", {
+          error: error instanceof Error ? error.message : String(error)
+        });
       }
-      deps.updateService.dispose();
       void deps.logger.close();
     },
 
@@ -162,7 +255,20 @@ function createElectronDesktopAppLifecycleRuntime(
         window.destroy();
       }
     },
-    getWindowCount: () => BrowserWindow.getAllWindows().length,
+    restorePrimaryWindow: () => {
+      const target = BrowserWindow.getAllWindows().find(
+        (window) => !window.isDestroyed() && !window.webContents.isDestroyed()
+      );
+      if (!target) {
+        return false;
+      }
+      if (target.isMinimized()) {
+        target.restore();
+      }
+      target.show();
+      target.focus();
+      return true;
+    },
     quit: () => app.quit(),
     showQuitShortcutToast: () => {
       for (const window of BrowserWindow.getAllWindows()) {

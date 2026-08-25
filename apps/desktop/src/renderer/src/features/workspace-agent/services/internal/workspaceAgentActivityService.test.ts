@@ -94,6 +94,44 @@ test("WorkspaceAgentActivityService.activateSession creates target-backed sessio
   });
 });
 
+test("WorkspaceAgentActivityService uses the assignment root for Remote no-project sessions", async () => {
+  let localDirectoryCalls = 0;
+  let createRequest:
+    | Parameters<TuttidClient["createWorkspaceAgentSession"]>[1]
+    | undefined;
+  const service = new WorkspaceAgentActivityService({
+    hostFilesApi: {
+      async createUserDocumentsProjectDirectory() {
+        localDirectoryCalls += 1;
+        throw new DOMException("", "NotAllowedError");
+      }
+    },
+    runtimeMode: "remote",
+    tuttidClient: {
+      createWorkspaceAgentSession: async (_workspaceId, request) => {
+        createRequest = request;
+        return workspaceAgentSession({ status: "created" });
+      }
+    } as unknown as TuttidClient,
+    runtimeApi: {
+      logTerminalDiagnostic: async () => {}
+    }
+  });
+
+  await service.activateSession({
+    agentSessionId: "11111111-1111-4111-8111-111111111112",
+    agentTargetId: "local:codex",
+    cwd: "",
+    initialContent: [{ type: "text", text: "hello" }],
+    mode: "new",
+    workspaceId: "ws-1"
+  });
+
+  assert.equal(localDirectoryCalls, 0);
+  assert.equal(createRequest?.cwd, null);
+  assert.deepEqual(createRequest?.runtimeContext, { noProject: true });
+});
+
 test("WorkspaceAgentActivityService keeps explicit Claude model display over default alias state", async () => {
   const createdSession = workspaceAgentSession({
     provider: "claude-code",

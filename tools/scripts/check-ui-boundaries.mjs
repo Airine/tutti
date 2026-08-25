@@ -11,8 +11,11 @@ const ignoredDirectories = new Set([
   ".tutti-ui-system-dev",
   ".turbo",
   "dist",
+  "dist-enterprise",
+  "dist-enterprise-signed",
   "node_modules",
-  "out"
+  "out",
+  "out-enterprise"
 ]);
 const ignoredFiles = new Set(["tools/scripts/check-ui-boundaries.mjs"]);
 const ignoredPathPrefixes = [];

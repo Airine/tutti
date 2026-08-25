@@ -219,6 +219,66 @@ test("workspace workbench shell runtime controller dispose cancels pending close
   assert.equal(controller.getSnapshot().closeDialog.request, null);
 });
 
+test("workspace workbench shell runtime controller disposes replaced and unmounted contribution compositions once", () => {
+  const disposeCalls: string[] = [];
+  const firstHostInput = {
+    ...createHostInput("workspace-1"),
+    dispose: () => disposeCalls.push("first")
+  };
+  const secondHostInput = {
+    ...createHostInput("workspace-2"),
+    dispose: () => disposeCalls.push("second")
+  };
+  const controller = createWorkspaceWorkbenchShellRuntimeController({
+    hostInput: createShellHostInput({ hostInput: firstHostInput }),
+    wallpaperSelection: createWallpaperInput({
+      workspaceId: "workspace-1",
+      wallpaperId: "default"
+    })
+  });
+
+  controller.updateHostInput(
+    createShellHostInput({
+      hostInput: secondHostInput,
+      workspaceId: "workspace-2"
+    })
+  );
+  controller.dispose();
+  controller.dispose();
+
+  assert.deepEqual(disposeCalls, ["first", "second"]);
+});
+
+test("workspace workbench shell runtime controller keeps shared contribution composition across host projections", () => {
+  let disposeCalls = 0;
+  const dispose = () => {
+    disposeCalls += 1;
+  };
+  const firstHostInput = {
+    ...createHostInput("workspace-1"),
+    dispose
+  };
+  const secondHostInput = {
+    ...createHostInput("workspace-1"),
+    dispose
+  };
+  const controller = createWorkspaceWorkbenchShellRuntimeController({
+    hostInput: createShellHostInput({ hostInput: firstHostInput }),
+    wallpaperSelection: createWallpaperInput({
+      workspaceId: "workspace-1",
+      wallpaperId: "default"
+    })
+  });
+
+  controller.updateHostInput(
+    createShellHostInput({ hostInput: secondHostInput })
+  );
+  assert.equal(disposeCalls, 0);
+
+  controller.dispose();
+  assert.equal(disposeCalls, 1);
+});
+
 test("workspace workbench shell runtime controller requests window close with latest host input", async () => {
   const firstHost = createHost("host-1");
   const secondHost = createHost("host-2");

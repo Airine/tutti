@@ -34,6 +34,7 @@ func TextPromptContent(text string) []PromptContentBlock {
 func normalizePromptContent(content []PromptContentBlock) ([]PromptContentBlock, string, error) {
 	normalized := make([]PromptContentBlock, 0, len(content))
 	imageCount := 0
+	inlineImageBytes := int64(0)
 	textParts := make([]string, 0, len(content))
 	hasInput := false
 	for _, block := range content {
@@ -64,18 +65,25 @@ func normalizePromptContent(content []PromptContentBlock) ([]PromptContentBlock,
 				return nil, "", ErrInvalidArgument
 			}
 			if data != "" {
-				if _, err := base64.StdEncoding.DecodeString(data); err != nil {
+				decodedData, err := decodePromptImageData(data)
+				if err != nil {
 					return nil, "", ErrInvalidArgument
 				}
+				inlineImageBytes += int64(len(decodedData))
+				if inlineImageBytes > maxPromptAttachmentSourceBytes {
+					return nil, "", ErrInvalidArgument
+				}
+				block.decodedImageData = decodedData
 			}
 			hasInput = true
 			normalized = append(normalized, PromptContentBlock{
-				Type:         "image",
-				MimeType:     mimeType,
-				Data:         data,
-				AttachmentID: strings.TrimSpace(block.AttachmentID),
-				Name:         strings.TrimSpace(block.Name),
-				Path:         path,
+				Type:             "image",
+				MimeType:         mimeType,
+				Data:             data,
+				AttachmentID:     strings.TrimSpace(block.AttachmentID),
+				Name:             strings.TrimSpace(block.Name),
+				Path:             path,
+				decodedImageData: block.decodedImageData,
 			})
 		case "skill", "mention":
 			name := strings.TrimSpace(block.Name)
@@ -96,6 +104,15 @@ func normalizePromptContent(content []PromptContentBlock) ([]PromptContentBlock,
 		return nil, "", ErrInvalidArgument
 	}
 	return normalized, strings.Join(textParts, "\n"), nil
+}
+
+func decodePromptImageData(dataBase64 string) ([]byte, error) {
+	decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(dataBase64))
+	data, err := io.ReadAll(io.LimitReader(decoder, maxPromptAttachmentSourceBytes+1))
+	if err != nil || int64(len(data)) > maxPromptAttachmentSourceBytes {
+		return nil, ErrInvalidArgument
+	}
+	return data, nil
 }
 
 func supportedPromptImageMimeType(mimeType string) bool {
@@ -128,9 +145,12 @@ func (s PromptAttachmentStore) PersistRequestContent(workspaceID, agentSessionID
 			return nil, fmt.Errorf("create agent prompt attachment directory: %w", err)
 		}
 		if dataBase64 != "" {
-			data, err := base64.StdEncoding.DecodeString(dataBase64)
-			if err != nil {
-				return nil, ErrInvalidArgument
+			data := block.decodedImageData
+			if data == nil {
+				data, err = decodePromptImageData(dataBase64)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if err := os.WriteFile(path, data, 0o600); err != nil {
 				return nil, fmt.Errorf("write agent prompt attachment: %w", err)

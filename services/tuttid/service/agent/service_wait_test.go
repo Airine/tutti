@@ -81,7 +81,7 @@ func TestWaitIgnoresStaleStopUntilNewProgressArrives(t *testing.T) {
 	turnID := "turn-1"
 	latestVersionReads := 0
 	freshStopReached := false
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -93,7 +93,7 @@ func TestWaitIgnoresStaleStopUntilNewProgressArrives(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {
@@ -162,7 +162,7 @@ func TestWaitIgnoresStaleStopUntilNewProgressArrives(t *testing.T) {
 	case <-time.After(30 * time.Millisecond):
 	}
 
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -174,12 +174,12 @@ func TestWaitIgnoresStaleStopUntilNewProgressArrives(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().UnixMilli(),
-	}
+	})
 	runtime.events <- RuntimeStreamEvent{EventType: "state_patch"}
 	waitForRuntimeSessionPhase(t, runtime, "running")
 
 	freshStopReached = true
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -191,7 +191,7 @@ func TestWaitIgnoresStaleStopUntilNewProgressArrives(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(10 * time.Millisecond).UnixMilli(),
-	}
+	})
 	runtime.events <- RuntimeStreamEvent{EventType: "state_patch"}
 	close(runtime.events)
 
@@ -221,7 +221,7 @@ func TestWaitIgnoresStaleStopUntilNewProgressArrives(t *testing.T) {
 
 func TestWaitTreatsCreatedSessionAsReady(t *testing.T) {
 	runtime := newWaitRuntime()
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:              "session-1",
 		WorkspaceID:     "ws-1",
 		Provider:        "codex",
@@ -229,7 +229,7 @@ func TestWaitTreatsCreatedSessionAsReady(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {
@@ -266,7 +266,7 @@ func TestWaitTreatsCreatedSessionAsReady(t *testing.T) {
 func TestWaitUsesSettledTurnOutcomeForCreatedSession(t *testing.T) {
 	runtime := newWaitRuntime()
 	outcome := "completed"
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -278,7 +278,7 @@ func TestWaitUsesSettledTurnOutcomeForCreatedSession(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {
@@ -331,7 +331,7 @@ func TestWaitIgnoresStaleTerminalStopWhenOnlyVersionAdvanced(t *testing.T) {
 	runtime := newWaitRuntime()
 	outcome := "completed"
 	freshStopReached := false
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -343,7 +343,7 @@ func TestWaitIgnoresStaleTerminalStopWhenOnlyVersionAdvanced(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {
@@ -414,7 +414,7 @@ func TestWaitIgnoresStaleTerminalStopWhenOnlyVersionAdvanced(t *testing.T) {
 	}
 
 	turnID := "turn-2"
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -426,12 +426,12 @@ func TestWaitIgnoresStaleTerminalStopWhenOnlyVersionAdvanced(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().UnixMilli(),
-	}
+	})
 	runtime.events <- RuntimeStreamEvent{EventType: "state_patch"}
 	waitForRuntimeSessionPhase(t, runtime, "running")
 
 	freshStopReached = true
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -443,7 +443,7 @@ func TestWaitIgnoresStaleTerminalStopWhenOnlyVersionAdvanced(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(10 * time.Millisecond).UnixMilli(),
-	}
+	})
 	runtime.events <- RuntimeStreamEvent{EventType: "state_patch"}
 	close(runtime.events)
 
@@ -465,7 +465,7 @@ func TestWaitIgnoresStaleTerminalStopWhenOnlyVersionAdvanced(t *testing.T) {
 func TestWaitDoesNotTreatAssistantMessageAfterCursorAsStop(t *testing.T) {
 	runtime := newWaitRuntime()
 	outcome := "completed"
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -477,7 +477,7 @@ func TestWaitDoesNotTreatAssistantMessageAfterCursorAsStop(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {
@@ -556,7 +556,7 @@ func TestWaitDoesNotTreatAssistantMessageAfterCursorAsStop(t *testing.T) {
 func TestWaitHasMoreTracksFilteredExecutionMessages(t *testing.T) {
 	runtime := newWaitRuntime()
 	turnID := "turn-1"
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -568,7 +568,7 @@ func TestWaitHasMoreTracksFilteredExecutionMessages(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {
@@ -631,7 +631,7 @@ func TestWaitHasMoreTracksFilteredExecutionMessages(t *testing.T) {
 	}()
 
 	<-runtime.subscribeStarted
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -643,7 +643,7 @@ func TestWaitHasMoreTracksFilteredExecutionMessages(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().UnixMilli(),
-	}
+	})
 	runtime.events <- RuntimeStreamEvent{EventType: "state_patch"}
 	close(runtime.events)
 
@@ -665,7 +665,7 @@ func TestWaitHasMoreTracksFilteredExecutionMessages(t *testing.T) {
 func TestWaitStopsScanningOlderPagesAfterCrossingAfterVersion(t *testing.T) {
 	runtime := newWaitRuntime()
 	turnID := "turn-1"
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -677,7 +677,7 @@ func TestWaitStopsScanningOlderPagesAfterCrossingAfterVersion(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {
@@ -730,7 +730,7 @@ func TestWaitStopsScanningOlderPagesAfterCrossingAfterVersion(t *testing.T) {
 	}()
 
 	<-runtime.subscribeStarted
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -742,7 +742,7 @@ func TestWaitStopsScanningOlderPagesAfterCrossingAfterVersion(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().UnixMilli(),
-	}
+	})
 	runtime.events <- RuntimeStreamEvent{EventType: "state_patch"}
 	close(runtime.events)
 
@@ -764,7 +764,7 @@ func TestWaitStopsScanningOlderPagesAfterCrossingAfterVersion(t *testing.T) {
 func TestWaitTimesOutAndReturnsCurrentSessionSnapshot(t *testing.T) {
 	runtime := newWaitRuntime()
 	turnID := "turn-1"
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -776,7 +776,7 @@ func TestWaitTimesOutAndReturnsCurrentSessionSnapshot(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {
@@ -828,7 +828,7 @@ func TestWaitTimesOutAndReturnsCurrentSessionSnapshot(t *testing.T) {
 func TestWaitPreservesExplicitZeroAfterVersion(t *testing.T) {
 	runtime := newWaitRuntime()
 	turnID := "turn-1"
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -840,7 +840,7 @@ func TestWaitPreservesExplicitZeroAfterVersion(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {
@@ -899,7 +899,7 @@ func TestWaitPreservesExplicitZeroAfterVersion(t *testing.T) {
 func TestWaitClosedStreamDoesNotReturnStaleStop(t *testing.T) {
 	runtime := newWaitRuntime()
 	turnID := "turn-1"
-	runtime.sessions["ws-1:session-1"] = RuntimeSession{
+	runtime.setSession("ws-1", RuntimeSession{
 		ID:          "session-1",
 		WorkspaceID: "ws-1",
 		Provider:    "codex",
@@ -911,7 +911,7 @@ func TestWaitClosedStreamDoesNotReturnStaleStop(t *testing.T) {
 		Visible:         true,
 		CreatedAtUnixMS: time.Now().Add(-time.Minute).UnixMilli(),
 		UpdatedAtUnixMS: time.Now().Add(-time.Second).UnixMilli(),
-	}
+	})
 	reader := &waitMessageReader{
 		list: func(input agentactivitybiz.ListSessionMessagesInput) (SessionMessagesPage, bool) {
 			switch {

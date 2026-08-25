@@ -499,16 +499,25 @@ uses an explanatory tooltip instead of letting the user click into a
 AgentGUI still renders the control disabled with a tooltip.
 
 Patch batch cwd values may be runtime-projected paths such as `/workspace`.
-AgentGUI must use those values to construct cwd-relative unified diffs, but map
-them back to the host workspace root before calling Git support/apply APIs.
-Although the daemon transport route is under `/v1/workspaces/{workspaceID}`,
-turn-summary patch apply follows Codex App's host operation semantics: the
-request supplies `cwd`, `diff`, and `revert`, and the daemon applies the patch
-to the Git repository resolved from `cwd`. `workspaceID` is the desktop/tuttid
-context for transport, eventing, and host integration; it is not a filesystem
-boundary for this operation. The daemon Git patch service also treats a supplied
-file path or not-yet-created target path as a path inside the candidate
-repository by resolving from the nearest existing parent directory.
+AgentGUI uses those values to construct cwd-relative unified diffs and maps a
+provider's synthetic `/workspace` root to the host-projected workspace root
+before calling Git support/apply APIs.
+
+In Tutti Local, that projected root may be a host absolute path. The current
+Local Git patch service receives `cwd`, `diff`, and `revert`, then resolves the
+Git repository from `cwd`; the Local `workspaceID` is transport and eventing
+context rather than a standalone filesystem security boundary. The service also
+treats a supplied file path or not-yet-created target path as a path inside the
+candidate repository by resolving from the nearest existing parent directory.
+
+In Enterprise Sandbox remote mode, the projected workspace root must remain a
+client-safe logical path, normally `/workspace`; renderer code must never map it
+to a VM physical path. The Gateway must bind `workspaceID` to the authenticated
+assignment, and the daemon plus runner-backed Git implementation must enforce
+the same fixed root. The public landing provides an assignment-bound
+`RunnerGitExecutionBackend` for branch and patch use cases, but its concrete
+runner client and the GitLab broker/MR integration remain private. Do not treat
+the adapter as evidence that remote Git execution or branch policy is deployed.
 
 The Git mutation belongs in `services/tuttid`, not `apps/desktop` or
 `@tutti-os/agent-gui`. The daemon creates a temporary `tutti-apply-*`
@@ -833,19 +842,37 @@ OpenCode and Cursor, must also have the selected model option carry
 `supportsImageInput: true`; unknown model image capability is treated as
 unsupported until the daemon resolves it from Models.dev or provider-specific
 rules. Providers that have not opted in, such as Claude Code, must not be
-blocked by a missing model-level field. Desktop prompt images must remain
-structured image blocks and are not file mentions. Pasted images may start as
-base64 UI draft data, but the
-desktop runtime archives them through the host file capability before daemon
-submission, then sends the managed desktop-local `path` as the image source.
-Conversation previews for these path-backed images must use
-`AgentActivityRuntime.readPromptAsset` to read the managed local asset; do not
-keep base64 data in submitted prompt content just to render optimistic messages.
-The daemon copies that source into the session prompt attachment store and
-persists the normalized `attachmentId`. The managed source path must live under
-the daemon state root's `agent-prompt-assets` directory, and the daemon must
-re-check the resolved source path, symlink target, file type, and size before
-copying it into the session attachment store.
+blocked by a missing model-level field. Prompt images must remain structured
+image blocks and are not file mentions.
+
+The following managed-source workflow is Local-only. Pasted images may start as
+base64 UI draft data, but the desktop runtime archives them through the Local
+host file capability before daemon submission, then sends the managed
+desktop-local `path` as the image source. Conversation previews for these
+path-backed images must use `AgentActivityRuntime.readPromptAsset` to read the
+managed local asset; do not keep base64 data in submitted prompt content just to
+render optimistic messages. The daemon copies that source into the session
+prompt attachment store and persists the normalized `attachmentId`. The managed
+source path must live under the daemon state root's `agent-prompt-assets`
+directory, and the daemon must re-check the resolved source path, symlink
+target, file type, and size before copying it into the session attachment store.
+
+The public Enterprise Sandbox remote foundation blocks client clipboard paste
+and Local file selection; it does not upload desktop-local prompt images. Future
+remote image input requires an explicit assignment-scoped Gateway/daemon asset
+contract and capability policy before AgentGUI may enable it.
+
+Fixed-assignment policy therefore removes `imageInput` from composer and
+restored runtime capabilities and rejects every new image prompt block, whether
+it carries inline `data`, a Local `path`, or an existing `attachmentId`, before
+provider lookup or runner resume. The remote desktop activity runtime also sets
+`canUploadAttachment: false` and omits its Local archive/read host functions.
+Local keeps image input, but inline image bytes are decoded once, limited to 20
+MiB per image and in aggregate per request, and the Create/Send HTTP routes cap
+the JSON body before generated decoding. Existing attachment display reads must
+first verify the workspace/session pair without triggering runtime resume or
+stale-turn reconciliation.
+
 Claude Code runtime options follow the same parity rule. The legacy ACP adapter
 and the Claude SDK adapter must derive system prompt append text, Tutti detail
 mode instructions, plan-mode instructions, plugin directory, custom model args,
@@ -853,7 +880,9 @@ disallowed tools, and the Claude Code built-in tool preset from one daemon-side
 builder before they cross their runtime boundary. SDK sidecars should map that
 structured payload into SDK `query` options; they should not rediscover plugin
 dirs, infer tool availability from UI labels, or keep a separate prompt/options
-contract from the ACP path.
+contract from the ACP path. File-backed prompt and plugin inputs are Local-only:
+resolver-required composition forces Claude ACP and rejects both path inputs
+before the daemon can read or stat the host filesystem.
 
 ### Event Reconcile And UI Refresh
 
@@ -1304,6 +1333,18 @@ runtime/command error
 
 User-visible rules:
 
+- Remote no-project activation resolves to the assignment workspace root and
+  must not call the Local `createUserDocumentsProjectDirectory` host
+  capability. That capability is intentionally denied in Remote preload and a
+  denial is not evidence that the remote workspace is unavailable.
+- Remote Agent processes receive only a process-scoped runner broker credential.
+  The runner exchanges a short-lived assignment token per LLM request, so a
+  long-running Coding CLI never retains an expired New API credential.
+- Errors crossing preload, IPC, or runtime adapter boundaries can lose their
+  `Error` prototype. Error presentation may read validated string
+  `debugMessage`/`message` fields, but must use the localized unknown-error
+  fallback for an otherwise opaque object; never render `String(object)` as
+  `[object Object]`.
 - Failed new-session activation may keep a visible failed conversation so the
   user can understand where their prompt went.
 - Non-resumable sessions or non-retryable resume errors should not offer a
@@ -1484,12 +1525,81 @@ runtime session reuse must match that ref as part of the launch key. A target
 may identify shared, local, remote, or other host-owned launch mechanisms, but
 those meanings stay outside AgentGUI.
 
+Fixed-assignment daemon composition does not read Local SQLite user/custom
+targets for either `/agents` listing or launch lookup. Its
+`FixedProviderCatalog` derives an immutable projection only from the verified
+provider runtime manifest. The current AgentTarget contract can represent
+Codex, Claude Code, Tutti Agent, Cursor, and OpenCode with its existing
+first-iteration `local_cli` launch-ref shape; the shape is compatibility data,
+not permission to execute on the daemon host. Manifest providers outside that
+set are not fabricated into targets, and a manifest with no representable
+target fails closed. The fixed provider command resolver and runner transport
+remain the execution authority.
+
+The same fixed composition makes provider and model policy immutable for a
+session lifecycle: commands, environment, model options, exact allowlists,
+default model, targets, and composer capabilities come from the trusted
+manifest without host probes or CLI model discovery. Provider readiness is a
+separate runner-observed fact; a required assignment-bound probe must report a
+consistent installed/authenticated/ready result, otherwise Agent preflight
+fails closed. Create, settings update, and resume reject an unlisted model.
+Agent create/live discovery/resume resolve cwd through the assignment resolver
+and expose only the logical `/workspace` namespace. Browser-use, computer-use,
+extra skills, provider `skill`/`mention` prompt items, image input, and external
+rollout-source paths fail before preparation or process side effects and are
+removed from restored runtime context/capability projection. Ordinary
+workspace-reference mentions embedded in text remain a separate AgentGUI
+reference flow; they are not provider prompt-item path authority. Local
+external-conversation scan, import, and register-only discovery are a separate
+denied feature: fixed policy rejects all three service entry points before
+provider normalization, environment lookup, path validation, store access, or
+filesystem walking. Leaving `ExternalImportStore` unset is defense in depth,
+not the read boundary, because scan and register-only flows do not require that
+store. Remote desktop hosts set
+`AgentActivityRuntime.capabilities.canImportExternalSessions` to `false`;
+AgentGUI must omit the import home suggestion, while desktop workspace and
+detached-Agent chrome must not install the import event listener or render the
+Local scan prompt/wizard. The capability defaults to enabled only for older
+Local hosts. AgentGUI must not recover Local fallbacks that the daemon
+intentionally omitted.
+
+For built-in adapters, "without host probes" also means no daemon-host
+environment merge, `HOME` provider-config scan, or host CLI version execution.
+Resolver-required mode disables Codex host-temp startup/turn traces and raw ACP
+tool diagnostics, and rejects Claude system-prompt/plugin path inputs. The
+trusted provider-command resolver and private runner must preserve those
+constraints; the public marker interfaces are not an isolation boundary.
+
 When `providerTargets` is omitted, package-level AgentGUI hosts synthesize local
 targets from the static provider catalog for picker/display compatibility.
 Desktop workbench feeds the renderer `AgentsService` `/agents` snapshot into
 AgentGUI so Codex and Claude Code can use service-backed agent targets. An empty
 snapshot still resolves to omitted `providerTargets`, letting AgentGUI preserve
 the static catalog for picker/display compatibility instead of hiding the rail.
+That fallback is Local-only. Enterprise Remote workspace and detached-Agent
+windows set `providerRailMode="exact"`, including while the authoritative target
+list is empty/loading, so the static Local catalog cannot synthesize an
+unassigned provider, login/install action, or model surface outside Assignment
+policy.
+Remote link actions follow the same host projection. The desktop AgentGUI and
+Message Center may route same-assignment Agent-session links with the `agent`
+capability and workspace-file/custom-reference links with the `files`
+capability. Local Browser URL, Issue Manager, App Center, and Group Chat
+launchers stay disabled in Remote even if a transcript contains a compatible
+rich-text link. Hiding their dock contributions is not a sufficient boundary;
+the shared desktop link-action adapter must enforce runtime mode and
+capabilities before invoking a launcher.
+Remote workspace-reference locations are likewise a fixed projection: the
+only file root is `/workspace`. Do not pass the client home directory or
+`IWorkspaceUserProjectService` mutations into Remote AgentGUI; its project and
+local-file pickers must be absent rather than rendered and rejected later by
+the Gateway. Restored file-manager paths are projected back under `/workspace`
+before creating a Remote session.
+Remote desktop registration also skips the Local Tutti-Agent install bootstrap
+and provider environment-management panels. A Remote readiness gate may
+refresh an assignment status snapshot, but it must not launch a Local install,
+login terminal, or account-login flow; those actions belong to the trusted
+runner/control plane.
 Future providers in the static provider catalog, such as Hermes and OpenClaw,
 must render as selectable disabled/coming-soon targets: provider rail clicks
 may select their empty composer state, but launch/send controls stay disabled

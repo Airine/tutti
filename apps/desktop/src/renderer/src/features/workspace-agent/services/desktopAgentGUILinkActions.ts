@@ -1,5 +1,9 @@
 import { parseRichTextMentionHref } from "@tutti-os/ui-rich-text/core";
 import type { WorkspaceLinkAction } from "@contexts/workspace/presentation/renderer/actions/workspaceLinkActions";
+import type {
+  DesktopRuntimeMode,
+  RemoteDesktopCapability
+} from "@shared/contracts/runtime";
 import type { DesktopAgentGUIProvider } from "../desktopAgentGUINodeState.ts";
 
 // Value mirror of AGENT_PASTED_TEXT_MENTION_KIND from @tutti-os/agent-gui.
@@ -49,6 +53,8 @@ export interface DesktopAgentGUILinkActionDependencies {
     url: string;
     workspaceId: string;
   }): Promise<boolean> | boolean;
+  remoteCapabilities: readonly RemoteDesktopCapability[];
+  runtimeMode: DesktopRuntimeMode;
   workspaceId: string;
 }
 
@@ -59,6 +65,9 @@ export async function runDesktopAgentGUILinkAction(
   action: WorkspaceLinkAction,
   dependencies: DesktopAgentGUILinkActionDependencies
 ): Promise<boolean> {
+  if (!isDesktopAgentGUILinkActionEnabled(action, dependencies)) {
+    return false;
+  }
   switch (action.type) {
     case "open-workspace-file":
       return dependencies.launchWorkspaceFiles({
@@ -167,6 +176,30 @@ export async function runDesktopAgentGUILinkAction(
         workspaceId: dependencies.workspaceId
       });
     }
+  }
+}
+
+export function isDesktopAgentGUILinkActionEnabled(
+  action: WorkspaceLinkAction,
+  access: Pick<
+    DesktopAgentGUILinkActionDependencies,
+    "remoteCapabilities" | "runtimeMode"
+  >
+): boolean {
+  if (access.runtimeMode === "local") {
+    return true;
+  }
+  switch (action.type) {
+    case "open-agent-session":
+      return access.remoteCapabilities.includes("agent");
+    case "open-custom-mention":
+    case "open-local-asset-preview":
+    case "open-workspace-file":
+      return access.remoteCapabilities.includes("files");
+    case "open-url":
+    case "open-workspace-app":
+    case "open-workspace-issue":
+      return false;
   }
 }
 

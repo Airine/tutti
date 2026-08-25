@@ -39,18 +39,23 @@ export function createWorkspaceFileLocationReferenceSources(input: {
     | WorkspaceFileLocationSection[];
   localLabel: string;
   localOrder?: number;
+  projectEnabled?: boolean;
   projectLabel: string;
   projectOrder?: number;
 }): ReferenceSourceService[] {
   return [
-    createLocationReferenceSource({
-      adapter: input.adapter,
-      getLocationSections: input.getLocationSections,
-      label: input.projectLabel,
-      order: input.projectOrder ?? -1,
-      sectionId: DESKTOP_WORKSPACE_FILE_PROJECT_SECTION_ID,
-      sourceId: USER_PROJECT_REFERENCE_SOURCE_ID
-    }),
+    ...(input.projectEnabled === false
+      ? []
+      : [
+          createLocationReferenceSource({
+            adapter: input.adapter,
+            getLocationSections: input.getLocationSections,
+            label: input.projectLabel,
+            order: input.projectOrder ?? -1,
+            sectionId: DESKTOP_WORKSPACE_FILE_PROJECT_SECTION_ID,
+            sourceId: USER_PROJECT_REFERENCE_SOURCE_ID
+          })
+        ]),
     createLocationReferenceSource({
       adapter: input.adapter,
       getLocationSections: input.getLocationSections,

@@ -108,7 +108,8 @@ export const zhCN = {
       help: "帮助",
       openPerfMonitor: "打开 Perf Monitor DevTools",
       quit: "退出 Tutti",
-      upToDateDetail: "Tutti {{version}} 是当前的最新版本。",
+      signOutAndQuit: "退出登录并关闭",
+      upToDateDetail: "{{applicationName}} {{version}} 是当前的最新版本。",
       upToDateMessage: "您使用的就是最新版本！",
       view: "显示",
       window: "窗口"
@@ -250,6 +251,8 @@ export const zhCN = {
       issueSourceLabel: "任务",
       localSourceLabel: "本地",
       projectSourceLabel: "项目",
+      remoteWorkspaceLocationLabel: "任务工作区",
+      remoteWorkspaceSourceLabel: "工作区",
       sidebarDesktop: "桌面",
       sidebarDocuments: "文稿",
       sidebarDownloads: "下载",
@@ -588,9 +591,9 @@ export const zhCN = {
             "由 Tutti 单独启动一个浏览器供 Agent 使用，不影响你日常使用的 Chrome。更改会在下一次浏览器会话启动时生效。"
         },
         browserUseConnectionModeSaveFailed: "暂时无法更新浏览器连接设置。",
-        agentDiagnosticsReportingLabel: "针对上报",
+        agentDiagnosticsReportingLabel: "环境诊断上报",
         agentDiagnosticsReportingDescription:
-          "检测到环境异常时，上报更完整的诊断信息（CLI 路径、端点、代理地址、错误详情）以帮助排查。账号邮箱不会上报。",
+          "检测到 Agent 环境异常时，将 CLI 路径、服务端点、代理地址和错误详情上报到企业 Sandbox 系统。账号邮箱、Prompt、响应和凭据不会上报。",
         languageDescription: "会立刻应用到所有已打开窗口，并在重启后继续生效",
         languageLabel: "语言",
         languageOptions: {
@@ -816,10 +819,41 @@ export const zhCN = {
         appWebview: "工作区应用",
         browser: "浏览器",
         files: "文件",
+        gitDiff: "工作区更改",
         imageFile: "图片文件",
         issues: "事项",
+        mergeRequest: "合并请求",
+        remotePreview: "远程预览",
         textFile: "文本文件",
         terminal: "终端"
+      },
+      gitDiff: {
+        empty: "没有已暂存、未暂存或未跟踪的更改。",
+        error: "暂时无法读取工作区更改，请刷新重试。",
+        loading: "正在加载工作区更改...",
+        notGitRepository: "当前 assignment 工作区不是 Git 仓库。",
+        refresh: "刷新",
+        staged: "已暂存更改",
+        tooLarge: "工作区差异过大，无法安全展示。",
+        unstaged: "未暂存更改",
+        untracked: "未跟踪文件"
+      },
+      mergeRequest: {
+        branchPair: "{{source}} → {{target}}",
+        ensure: "创建或更新",
+        ensureFailed: "无法创建或更新当前任务的合并请求。",
+        ensuring: "正在创建或更新...",
+        loading: "正在加载合并请求...",
+        noBranch: "暂无分支信息",
+        refresh: "刷新",
+        statusClosed: "已关闭",
+        statusMerged: "已合并",
+        statusOpen: "进行中",
+        statusUnavailable: "不可用",
+        titleFallback: "任务合并请求",
+        unavailableDescription: "这个 assignment 暂时没有可用的合并请求状态。",
+        updatedAt: "更新于 {{value}}",
+        urlLabel: "合并请求链接"
       },
       filePreview: {
         loading: "加载中...",
@@ -830,6 +864,19 @@ export const zhCN = {
         saving: "保存中...",
         unsaved: "有未保存更改",
         unsupportedFallback: "暂时不支持预览，使用本地软件打开。"
+      },
+      remotePreview: {
+        description: "输入端口和相对路径以打开预览。",
+        error: "无法加载预览。",
+        loading: "正在加载预览...",
+        open: "打开",
+        opened: "交互式预览已在受保护窗口中打开。",
+        pathLabel: "路径",
+        pathPlaceholder: "相对路径",
+        portLabel: "端口",
+        portPlaceholder: "1–65535",
+        refresh: "刷新",
+        title: "远程预览"
       },
       filesLaunch: {
         openFailedDescription: "这个会话原本的工作目录在本机上已经找不到了。",

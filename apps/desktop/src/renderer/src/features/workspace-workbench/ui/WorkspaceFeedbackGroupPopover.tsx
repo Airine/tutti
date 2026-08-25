@@ -9,6 +9,7 @@ import {
 } from "@tutti-os/ui-system";
 import { useTranslation } from "@renderer/i18n";
 import { useWorkspaceWorkbenchHostService } from "./useWorkspaceWorkbenchHostService";
+import { isWorkspaceWorkbenchLocalFeatureEnabled } from "../services/workspaceWorkbenchRuntimeAccess.ts";
 
 const FEEDBACK_GROUP_DISCORD_URL = "https://discord.gg/UUemKEWtw6";
 const FEEDBACK_GROUP_QR_ZH_CN_SOURCE = new URL(
@@ -22,6 +23,12 @@ export function WorkspaceFeedbackGroupPopover() {
   const openDiscord = useCallback(() => {
     void hostService.openExternal(FEEDBACK_GROUP_DISCORD_URL);
   }, [hostService]);
+
+  if (
+    !isWorkspaceWorkbenchLocalFeatureEnabled(hostService.getRuntimeAccess())
+  ) {
+    return null;
+  }
 
   if (locale !== "zh-CN") {
     return <WorkspaceFeedbackGroupButton onClick={openDiscord} />;

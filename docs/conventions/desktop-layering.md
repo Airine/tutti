@@ -15,14 +15,17 @@ If the durable desktop directory shape or ownership model changes, update this d
 
 ## Purpose
 
-The desktop app is an Electron shell around `tuttid`.
+The desktop app is an Electron shell around the selected `tuttid` business
+backend: managed loopback in Local mode, or the public Gateway-backed runtime
+seam in remote mode.
 
 Its job is to provide:
 
 - window lifecycle
 - preload bridge exposure
 - Electron and OS integration
-- local daemon supervision
+- backend runtime selection
+- Local daemon supervision
 
 It must not become a second business layer.
 
@@ -39,9 +42,12 @@ apps/desktop/
 
 Current concrete shape is still intentionally small:
 
-- `main` contains bootstrap composition, daemon supervision, host access, transport, IPC, update, generated defaults, logging, and window modules
-- `preload` currently boots through a single entrypoint
-- `renderer` currently resolves dashboard and workspace window shells from one bundle
+- `main` contains bootstrap composition, backend runtime selection, Local daemon supervision, host access, transport, IPC, update, generated defaults, logging, and window modules
+- `preload` has separate Local and Remote top-level entries plus restricted
+  guest entries; Local retains native desktop capabilities while Remote is a
+  self-contained Electron-sandbox bridge with no Node filesystem access
+- `renderer` currently resolves workspace and Agent-only route views from one
+  bundle and one `WorkspaceWindow` entry
 - `renderer` organizes growing UI behavior as feature modules with service-owned state
 - `shared` is used for narrow desktop-local contracts and i18n resources shared across main, preload, and renderer
 
@@ -61,6 +67,8 @@ apps/desktop/src/
     ipc/
     desktopAppLifecycle.ts
     desktopAppServices.ts
+    desktopBackendRuntime.ts
+    desktopRemoteBackendConfig.ts
     desktopDaemonRuntime.ts
     desktopHostServices.ts
     transport/
@@ -73,7 +81,6 @@ apps/desktop/src/
     src/
       app/
         windows/
-          dashboard/
           workspace/
       features/
         <feature>/
@@ -95,14 +102,18 @@ apps/desktop/src/
 Reading rules:
 
 - `main/host/*` owns host-side desktop capabilities such as file dialogs, workspace window handoff, and host-assisted workspace file access
-- `main/desktopDaemonRuntime.ts` owns daemon endpoint, client, and managed-process runtime composition
+- `main/desktopBackendRuntime.ts` owns the mode-aware Local/remote backend runtime contract and re-exports its stable config helpers; `main/desktopRemoteBackendConfig.ts` owns schema normalization, capability checks, defensive config copying, and the derived network policy; `main/desktopRemoteWebSocketTicket.ts` owns abortable ticket issuance, fixed rejection errors, and returned-URL validation
+- `main/desktopDaemonRuntime.ts` owns the Local daemon endpoint, client, and managed-process runtime composition
 - `main/desktopHostServices.ts` owns host-side service composition such as preferences, file dialogs, and workspace launch wiring
-- `main/desktopAppServices.ts` composes daemon runtime, host services, and updater into the app-facing service set used by bootstrap
+- `main/desktopAppServices.ts` composes the selected backend runtime, host services, and updater into the app-facing service set used by bootstrap
 - `main/desktopAppLifecycle.ts` owns Electron application lifecycle event registration
 - `main/windows/*` are Electron window shells, not business modules
 - `main/windows/*` owns native window intents such as close and development reload shortcuts; renderer should respond to typed close requests instead of inferring native lifecycle from `beforeunload`
-- `preload/entries/*` are capability-entry assembly points, even if only one entry exists today
-- `renderer/src/app/windows/*` are renderer window composition shells such as `dashboard` and `workspace`
+- `preload/entries/*` are capability-entry assembly points; Local and Remote
+  must stay separate because their host and Electron sandbox capabilities are
+  materially different
+- `renderer/src/app/windows/*` owns renderer window composition; the current
+  `workspace` entry serves both the full workspace and Agent-only route views
 - `renderer/src/features/*` are reusable renderer feature modules
 - `renderer/src/features/*/services/internal/**` is private implementation for the owning feature
 - desktop business-facing capabilities should usually surface through `ipc/*` and `preload/api/*`
@@ -143,7 +154,7 @@ Current responsibilities include:
 - app bootstrap
 - app-service composition
 - window creation
-- daemon start and stop
+- Local daemon start and stop
 - transport endpoint resolution
 - IPC registration
 - desktop main-process logging
@@ -152,8 +163,8 @@ Current responsibilities include:
 
 `main` may:
 
-- know managed loopback backend details
-- supervise `tuttid`
+- know Local managed-loopback backend details
+- supervise Local `tuttid`
 - call Electron-native APIs
 
 `main` must not:
@@ -172,6 +183,8 @@ Preferred shape:
 
 - `bootstrap.ts` coordinates startup order and top-level error handling
 - `desktopAppServices.ts` assembles the service set that the app needs at runtime
+- `desktopBackendRuntime.ts` defines the Local/remote runtime boundary and remote route-resolution seam
+- `desktopRemoteBackendConfig.ts` keeps pure Remote config and network-policy validation out of the stateful runtime
 - `desktopDaemonRuntime.ts` assembles managed-local-backend concerns
 - `desktopHostServices.ts` assembles host-facing service concerns
 - `desktopAppLifecycle.ts` registers Electron app lifecycle listeners
@@ -182,9 +195,48 @@ the boundaries exist.
 
 Lifecycle-specific rule:
 
-- when desktop shutdown depends on daemon cleanup, `before-quit` should act as an async gate instead of firing cleanup and exiting immediately
-- managed `tuttid` shutdown, listener-info cleanup, and similar teardown work should finish before the final app quit path resumes
-- lifecycle tests should cover the quit gate whenever desktop changes alter daemon-stop timing
+- when Local desktop shutdown depends on daemon cleanup, `before-quit` should act
+  as an async gate instead of firing cleanup and exiting immediately
+- Local managed `tuttid` shutdown, listener-info cleanup, and similar teardown
+  work should finish before the final app quit path resumes
+- repeated `before-quit` events must remain prevented while cleanup is in
+  progress; only the internally re-issued final quit may pass the gate
+- lifecycle tests should cover the quit gate whenever Local desktop changes
+  alter daemon-stop timing
+- Remote `stop()` is an authorization/transport barrier, not OIDC logout. It
+  must invalidate synchronously, release event/terminal resources and destroy
+  Remote windows before waiting for asynchronous cleanup; routine quit must not
+  delete or revoke the secure refresh credential
+- Remote authorization cleanup must isolate every resource, window, session,
+  and diagnostic failure; a throwing logger must never stop the remaining
+  fail-closed cleanup sequence
+- Remote partition cleanup must await connection shutdown before clearing
+  browsing/auth/code/storage/cache data, and synchronous or asynchronous failure
+  in one clear operation must not prevent later surfaces from being attempted
+- explicit logout, refresh failure, assignment revocation, and routine quit may
+  share the same idempotent runtime cleanup, but only explicit logout/revocation
+  owns credential deletion or IdP/Gateway revoke calls
+- register explicit logout/refresh work and the complete authorization-code
+  exchange/late-credential cleanup before their first asynchronous step; make
+  the final quit gate await that existing work, while waiting must not itself
+  initiate logout
+- keep interactive OIDC authorization and refresh mutually exclusive; require
+  logout before direct reauthentication instead of silently replacing a stored
+  refresh credential
+- require the OIDC token client to expose a matching issuer/client/endpoint
+  context and token-family revocation. Persist only the context-bound V2 state;
+  delete V1/future/mismatched state without sending it to the current provider
+- Remote runtime startup owns an abortable renderer-session bootstrap in main;
+  its short-lived token and cleanup contract must never be projected through
+  preload or moved into renderer business code
+- an enterprise Electron entry must synchronously compose authentication from
+  already-imported platform bindings and invoke the statically imported desktop
+  bootstrap before its first await. Privileged protocol registration cannot be
+  deferred through top-level await or a dynamic bootstrap import after Electron
+  is ready
+- Remote operational logging is discard-only in the public desktop and Remote
+  renderer analytics is disabled; private audited telemetry is an explicit
+  enterprise composition concern, not a fallback to Local logs or `/v1/track`
 
 ### Main IPC Rule
 
@@ -213,7 +265,12 @@ Normalization-specific rule:
 
 Current state:
 
-- desktop currently uses one preload entrypoint that composes the typed API surface
+- Local workspace and Agent windows use the full desktop preload
+- Remote workspace and Agent windows use a dedicated self-contained preload
+  under Electron `sandbox: true`
+- Remote assignment previews use a second self-contained preload that installs
+  export/input/watermark policy but exposes no `window.tutti` bridge
+- restricted webview guests use their own self-contained preload entries
 
 It should:
 
@@ -226,6 +283,51 @@ It should not:
 - expose a generic `invoke(channel, payload)` surface to renderer code
 - own business orchestration
 - know daemon endpoint details
+- let a sandboxed Remote entry depend on relative Rollup chunks or Node
+  filesystem/OS modules; the production build must fail if that entry is not
+  self-contained
+
+After changing the Remote preload or its window selection, run the production
+desktop build followed by
+`pnpm --filter @tutti-os/desktop test:remote-preload-smoke`. The smoke check
+opens a real hidden sandboxed `BrowserWindow` against the built entry and
+asserts the Remote runtime projection, watermark, absent Local bridges, and
+clipboard/file-picker/file-host denials. Remote preloads must also suppress
+context menus and keyboard file-input activation; main owns the separate
+ordinary/device/display permission denial and disables OS spellcheck. The smoke
+also loads the built no-bridge preview preload and verifies assignment
+JavaScript sees neither Tutti nor Node.
+
+For changes that span enterprise authentication, bootstrap ordering, Remote
+runtime startup, the production renderer, assignment-session setup, or logout
+cleanup, also run
+`pnpm --filter @tutti-os/desktop test:enterprise-remote-client-smoke`. This
+test-only isolated entry exercises the public composition in real Electron with
+isolated state and emits a fixed-schema success summary plus canary-sanitized
+logs/failure evidence under
+`.tmp/enterprise-remote-client-smoke/evidence`. It is deliberately unpackaged:
+the fixture opens the main-owned interactive preview WebContents and verifies
+its separate partition, no-bridge preload, watermark, and logout cleanup. It
+also verifies against real Electron that the fixed Enterprise crash-data policy
+irreversibly denies `crashReporter.start()` and removes its isolated temporary
+directory, and that display capture is denied by the Remote preview session.
+Spellcheck is pinned by the pure window-preference test because Electron's
+`getLastWebPreferences()` does not report that explicit false value. The smoke
+does not intentionally crash Electron or inspect a native
+minidump. Its schema-v4 loopback HTTPS/WSS fixture pins a public synthetic test
+certificate only in the ephemeral workspace/preview sessions, proves real
+Chromium CORS plus `Set-Cookie` delivery, real route/method filter denial, and
+an initial WSS ticket handshake and replay denial. It also gives the production
+renderer event-stream client a valid `ready` frame, closes its first subscribed
+socket, and proves the client's automatic reconnect obtains a distinct
+one-shot ticket and restores the subscription. The same smoke obtains an
+assignment/session/sequence-bound terminal ticket through the production
+preload/IPC/main path, exchanges adapter-shaped `input`, `resize`, and `output`
+frames over real WSS, and proves URL replay denial. It does not exercise company
+DNS, proxy, HTTP/2, public certificate trust, repeated-failure backoff timing,
+production event or terminal-adapter semantics, or a runner, and it does not
+prove a deployed Gateway, Keychain/DPAPI, signing, updating, VM, GitLab,
+JuiceFS, or New API.
 
 ### `src/renderer`
 
@@ -468,25 +570,29 @@ Do not turn `shared` into a generic bucket for convenience extraction.
 
 ## Call Path Rule
 
-Desktop feature calls should choose one of three paths by responsibility:
+Desktop feature calls should choose a path by responsibility and runtime mode:
 
 ```text
-renderer -> managed localhost tuttid
-renderer -> preload -> IPC -> main native capability -> OS
-renderer -> preload -> IPC -> main host-assisted flow -> tuttid and OS
+Local:      renderer -> managed localhost tuttid
+Remote:     renderer -> Sandbox Gateway -> assignment tuttid
+Both:       renderer -> preload -> IPC -> main native capability -> OS
+Local only: renderer -> preload -> IPC -> main host-assisted flow -> tuttid and OS
 ```
 
 This rule keeps the layers understandable:
 
 - renderer stays focused on UI and business-facing backend calls
 - preload stays focused on typed host capability exposure and runtime bootstrap metadata
-- main stays focused on Electron, daemon supervision, local process integration, and narrow host-assisted flows
+- main stays focused on Electron, runtime selection, Local daemon supervision,
+  native policy, local process integration, and narrow host-assisted flows
 
 Ordinary business queries, mutations, and streams should use the typed
 renderer-side `tuttid` client. Host capabilities such as file pickers, shell
 open, updater, preferences, and window lifecycle should go through preload and
 main. Flows that need both native host authority and daemon authority should
-stay explicit and few.
+stay explicit and few. Existing host-assisted filesystem and shell flows are
+Local capabilities unless a remote contract defines a safe assignment-scoped
+equivalent.
 
 ## Transport Boundary Rule
 
@@ -494,13 +600,36 @@ stay explicit and few.
 
 Rules:
 
-- renderer must not derive daemon endpoints or lifecycle policy on its own
-- preload may expose the minimum backend config renderer needs to talk to the
-  managed local backend
+- renderer must not derive backend endpoints, runtime mode, or lifecycle policy
+  on its own
+- preload may expose the minimum discriminated backend config renderer needs to
+  talk to the managed Local backend or the remote Gateway
 - renderer window/platform composition may construct the typed backend client
   from that preload-provided config before injecting it into feature services
-- only `main/transport` owns managed localhost endpoint discovery, token
-  issuance, and desktop daemon fetch behavior
+- `main/desktopBackendRuntime.ts` owns mode-aware backend startup and stream URL
+  resolution
+- `main/desktopRemoteBackendConfig.ts` owns the exact Remote bootstrap config
+  schema and the network policy projected from it
+- only Local `main/transport` and `main/desktopDaemonRuntime.ts` own managed
+  localhost endpoint discovery, token issuance, daemon fetch behavior, and
+  daemon lifecycle
+- public enterprise helpers in `main/enterprise` own PKCE session
+  orchestration, safe-storage adaptation, bootstrap verification interfaces,
+  minimum-version comparison, and the fail-closed Remote updater-state guard;
+  they do not own company identity, signed feeds, installers, or update services
+- a private enterprise main must use the synchronous Electron-runtime
+  authentication factory and pass a statically imported `bootstrapDesktopApp`
+  into `bootstrapEnterpriseDesktopApp`; this preserves Electron's pre-ready
+  privileged-protocol phase
+- remote config normalization in main is the only source for schema-v1 typed
+  capability, watermark, and origin projection into preload and renderer
+- company OIDC registration/endpoints and product construction, concrete
+  authenticated/signed bootstrap, Gateway authorization, internal updating,
+  and assignment lifecycle remain enterprise/private responsibilities; the
+  public standard token/JWKS client is not a deployed identity integration
+- capability-specific private Gateway schemas must enter through explicit
+  main-process resolvers that return untrusted data for public normalization;
+  do not add a public default route merely because a renderer DTO exists
 
 This lets transport evolve without forcing feature rewrites.
 
@@ -527,32 +656,43 @@ Windows are shells, not separate products.
 
 Current implementation:
 
-- dashboard and workspace are separate Electron windows
-- both currently resolve through one preload entry and one renderer bundle
+- workspace and Agent-only forms are separate Electron windows created through
+  the same workspace-window factory
+- both resolve through one renderer bundle and the `WorkspaceWindow` renderer
+  entry; `view=workspace` and `view=agent` select the presentation
+- both select the preload for their runtime mode: Local uses the full bridge and
+  Remote uses the restricted sandbox bridge
 
 Preferred growth path:
 
 - window-specific shells under renderer `app/`
 - reusable feature domains under renderer `features/`
-- separate preload entries only when window capability surfaces differ
+- separate preload entries only when capability or Electron sandbox boundaries
+  differ, as they do between Local and Remote
 
 That means:
 
-- `renderer/src/app/windows/dashboard` and `renderer/src/app/windows/workspace` remain shell entrypoints
+- `renderer/src/app/windows/workspace` remains the current composition entry for
+  workspace and Agent-only views
 - future reusable product modules should grow under `renderer/src/features/*`
-- do not split `dashboard` or `workspace` into separate renderer bundles unless capability boundaries truly diverge
+- a future dedicated launcher or dashboard would be a new explicit shell, not a
+  current startup fallback
+- do not split route views into separate renderer bundles unless capability
+  boundaries truly diverge
 
 Do not copy feature code per window unless the behavior truly diverges.
-Do not split into separate preload entries or renderer bundles just because multiple windows exist; split only when capability boundaries become materially different.
+Do not split into separate preload entries or renderer bundles just because
+multiple windows exist; split only when capability or sandbox boundaries become
+materially different.
 
 ## Current Window Model
 
 The current user-facing shell model is:
 
-- restore a recent workspace when possible
-- otherwise open the dashboard launcher
-- open the selected workspace in a workspace window
-- close the dashboard after launching a workspace
+- ask the selected backend to resolve the startup workspace
+- open that workspace in a workspace window
+- fail startup resolution when the backend does not return a workspace
+- allow a workspace window to open an Agent-only window for the same workspace
 
 See [Desktop Windows](../architecture/desktop-windows.md) for the current window behavior and lifecycle model.
 

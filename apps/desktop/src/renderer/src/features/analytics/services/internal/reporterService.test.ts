@@ -87,3 +87,24 @@ test("reporter service swallows transport failures", async () => {
 
   await assert.doesNotReject(() => service.track("workspace.opened"));
 });
+
+test("reporter service never calls the assignment API when disabled", async () => {
+  let calls = 0;
+  const service = new ReporterService({
+    enabled: false,
+    tuttidClient: {
+      async trackEvents() {
+        calls += 1;
+      }
+    }
+  });
+
+  await service.track("renderer.error", {
+    error_message: "remote-content-secret"
+  });
+  await service.trackEvents([
+    { name: "daemon.disconnected", params: { assignment: "assignment-1" } }
+  ]);
+
+  assert.equal(calls, 0);
+});

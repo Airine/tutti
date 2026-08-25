@@ -1,0 +1,24 @@
+[Unit]
+Description=Tutti Assignment rootless Docker Engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=HOME=/workspace
+Environment=XDG_RUNTIME_DIR=/run/tutti-docker
+Environment=PATH=/opt/tutti/docker:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_FLAGS=--state-dir=/run/tutti-docker/rootlesskit --net=slirp4netns --mtu=65520 --disable-host-loopback
+ExecStart=/opt/tutti/docker/dockerd-rootless.sh --host=unix:///run/tutti-docker/docker.sock --group=2000 --data-root=/workspace/.docker-rootless --exec-root=/run/tutti-docker/exec --pidfile=/run/tutti-docker/docker.pid --storage-driver=fuse-overlayfs
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=180
+StandardOutput=journal
+StandardError=journal
+Delegate=yes
+TasksMax=4096
+MemoryMax=6G
+CPUQuota=350%
+
+[Install]
+WantedBy=default.target

@@ -16,6 +16,20 @@
     "generateUpdatesFilesForAllChannels": true,
     "afterPack": "scripts/copy-vendored-node-resources-after-pack.mjs",
     "afterAllArtifactBuild": "scripts/notarize-mac-dmg-artifacts.mjs",
+    "files": [
+      "out/**/*",
+      "package.json",
+      "!**/*.map",
+      "!**/.env*"
+    ],
+    "electronFuses": {
+      "enableCookieEncryption": true,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "enableNodeCliInspectArguments": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "onlyLoadAppFromAsar": true,
+      "runAsNode": false
+    },
     "extraResources": [
       {
         "from": "build/tuttid",
@@ -36,7 +50,11 @@
         "from": "build/claude-sdk-sidecar",
         "to": "bin/claude-sdk-sidecar",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/*.map",
+          "!**/*.spec.*",
+          "!**/*.test.*",
+          "!**/.env*"
         ]
       }
     ],
@@ -85,49 +103,64 @@
     "build:mac:unsigned": "bash ../../tools/scripts/build-desktop-package.sh mac-unsigned",
     "build:unpack": "bash ../../tools/scripts/build-desktop-package.sh unpack",
     "build:win": "bash ../../tools/scripts/build-desktop-package.sh win",
+    "build:enterprise:linux": "bash ../../tools/scripts/build-desktop-package.sh enterprise-linux",
+    "build:enterprise:mac:signed": "bash ../../tools/scripts/build-desktop-package.sh enterprise-mac-signed",
+    "build:enterprise:mac:unsigned": "bash ../../tools/scripts/build-desktop-package.sh enterprise-mac-unsigned",
+    "build:enterprise:unpack": "bash ../../tools/scripts/build-desktop-package.sh enterprise-unpack",
+    "build:enterprise:win": "bash ../../tools/scripts/build-desktop-package.sh enterprise-win",
+    "build:enterprise:win:signed": "bash ../../tools/scripts/build-desktop-package.sh enterprise-win-signed",
     "dev": "electron-vite dev",
     "dev:web": "vite --config vite.web.config.mjs",
     "notify:release:feishu": "node scripts/send-release-feishu-card.mjs",
     "preview": "electron-vite preview",
     "test": "node --import ./test/register-asset-stub.mjs --test --experimental-strip-types \"./src/**/*.test.ts\"",
+    "test:enterprise-safe-storage-smoke": "electron ./test/enterpriseSafeStorageSmoke.mjs",
+    "test:enterprise-remote-client-smoke": "node ../../tools/scripts/run-desktop-enterprise-remote-client-smoke.mjs",
+    "test:remote-preload-smoke": "electron ./test/remotePreloadSmoke.mjs",
     "typecheck": "node ../../tools/scripts/run-tsgo-typecheck.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.3",
+    "jose": "^6.2.3",
     "ws": "^8.21.0",
     "yazl": "^3.3.1"
   },
   "devDependencies": {
     "@babel/core": "^7.29.0",
+    "@electron/asar": "3.4.1",
+    "@electron/fuses": "1.8.0",
+    "@tailwindcss/vite": "^4.1.8",
     "@tutti-os/agent-activity-core": "workspace:*",
     "@tutti-os/agent-gui": "workspace:*",
     "@tutti-os/browser-node": "workspace:*",
     "@tutti-os/client-tuttid-ts": "workspace:*",
     "@tutti-os/config-tsconfig": "workspace:*",
+    "@tutti-os/infra": "0.1.0",
+    "@tutti-os/rrt-plugin-vite": "0.0.6",
+    "@tutti-os/sandbox-assignment-contracts": "workspace:*",
     "@tutti-os/ui-i18n-runtime": "workspace:*",
     "@tutti-os/ui-notifications": "workspace:*",
-    "@tutti-os/ui-rich-text": "workspace:*",
     "@tutti-os/ui-react-hooks": "workspace:*",
+    "@tutti-os/ui-rich-text": "workspace:*",
     "@tutti-os/ui-system": "workspace:*",
     "@tutti-os/workbench-launchpad": "workspace:*",
     "@tutti-os/workbench-snapshot": "workspace:*",
     "@tutti-os/workbench-surface": "workspace:*",
+    "@tutti-os/workspace-app-center": "workspace:*",
     "@tutti-os/workspace-external-core": "workspace:*",
-    "@tutti-os/workspace-file-reference": "workspace:*",
     "@tutti-os/workspace-file-manager": "workspace:*",
     "@tutti-os/workspace-file-preview": "workspace:*",
+    "@tutti-os/workspace-file-reference": "workspace:*",
     "@tutti-os/workspace-issue-manager": "workspace:*",
-    "@tutti-os/workspace-user-project": "workspace:*",
     "@tutti-os/workspace-terminal": "workspace:*",
-    "@tailwindcss/vite": "^4.1.8",
+    "@tutti-os/workspace-user-project": "workspace:*",
     "@types/node": "^24.0.1",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.5",
+    "@types/ws": "^8.18.1",
     "@types/yazl": "^3.3.1",
     "@vitejs/plugin-react": "^4.5.2",
     "@welldone-software/why-did-you-render": "10.0.1",
-    "@tutti-os/infra": "0.1.0",
-    "@tutti-os/rrt-plugin-vite": "0.0.6",
     "babel-plugin-react-compiler": "^1.0.0",
     "dmg-builder": "^26.8.1",
     "electron": "^35.7.5",
@@ -139,7 +172,6 @@
     "tailwindcss": "^4.1.8",
     "typescript": "^5.8.3",
     "valtio": "^2.3.2",
-    "vite": "^6.3.5",
-    "@tutti-os/workspace-app-center": "workspace:*"
+    "vite": "^6.3.5"
   }
 }

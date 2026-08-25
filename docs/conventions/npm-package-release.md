@@ -17,16 +17,24 @@ The current fixed release group is:
 
 ```text
 @tutti-os/browser-node
+@tutti-os/event-stream-core
 @tutti-os/workspace-file-reference
 @tutti-os/workspace-file-preview
 @tutti-os/workspace-file-manager
 @tutti-os/workspace-issue-manager
 @tutti-os/workspace-user-project
 @tutti-os/workspace-app-center
+@tutti-os/workspace-external-core
 @tutti-os/workspace-terminal
+@tutti-os/agent-activity-core
+@tutti-os/agent-gui
+@tutti-os/claude-sdk-sidecar
 @tutti-os/workbench-snapshot
+@tutti-os/workbench-launchpad
 @tutti-os/workbench-surface
 @tutti-os/app-release-tools
+@tutti-os/auth-bridge
+@tutti-os/sandbox-assignment-contracts
 @tutti-os/ui-i18n-runtime
 @tutti-os/ui-notifications
 @tutti-os/ui-rich-text
@@ -138,14 +146,24 @@ Install beta packages explicitly:
 
 ```bash
 pnpm add @tutti-os/browser-node@beta
+pnpm add @tutti-os/event-stream-core@beta
 pnpm add @tutti-os/workspace-file-reference@beta
 pnpm add @tutti-os/workspace-file-preview@beta
 pnpm add @tutti-os/workspace-file-manager@beta
 pnpm add @tutti-os/workspace-issue-manager@beta
+pnpm add @tutti-os/workspace-user-project@beta
 pnpm add @tutti-os/workspace-app-center@beta
+pnpm add @tutti-os/workspace-external-core@beta
 pnpm add @tutti-os/workspace-terminal@beta
+pnpm add @tutti-os/agent-activity-core@beta
+pnpm add @tutti-os/agent-gui@beta
+pnpm add @tutti-os/claude-sdk-sidecar@beta
+pnpm add @tutti-os/workbench-launchpad@beta
 pnpm add @tutti-os/workbench-surface@beta
 pnpm add @tutti-os/workbench-snapshot@beta
+pnpm add @tutti-os/app-release-tools@beta
+pnpm add @tutti-os/auth-bridge@beta
+pnpm add @tutti-os/sandbox-assignment-contracts@beta
 pnpm add @tutti-os/ui-i18n-runtime@beta
 pnpm add @tutti-os/ui-notifications@beta
 pnpm add @tutti-os/ui-rich-text@beta
@@ -218,6 +236,9 @@ The stable package entrypoints are:
 @tutti-os/browser-node/i18n
 @tutti-os/browser-node/react
 @tutti-os/browser-node/workbench
+@tutti-os/event-stream-core
+@tutti-os/sandbox-assignment-contracts
+@tutti-os/sandbox-assignment-contracts/contracts
 @tutti-os/ui-i18n-runtime
 @tutti-os/ui-notifications
 @tutti-os/ui-rich-text

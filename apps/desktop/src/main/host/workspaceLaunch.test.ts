@@ -11,6 +11,17 @@ import {
   type WorkspaceLaunchOwnerWindow
 } from "./workspaceLaunch.ts";
 
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve(value: T): void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 function createWorkspaceSummary(id: string): WorkspaceSummary {
   return {
     id,
@@ -65,6 +76,9 @@ function createTransportClient(
       throw new Error("not used");
     },
     async applyWorkspaceGitPatch() {
+      throw new Error("not used");
+    },
+    async readWorkspaceGitDiff() {
       throw new Error("not used");
     },
     async listCliCapabilities() {
@@ -588,6 +602,21 @@ function createTransportClient(
         workspaceId: workspaceID
       };
     },
+    async listManagedModelProviders() {
+      throw new Error("not used");
+    },
+    async listManagedModelProviderModels() {
+      throw new Error("not used");
+    },
+    async putManagedModelProvider() {
+      throw new Error("not used");
+    },
+    async deleteManagedModelProvider() {
+      throw new Error("not used");
+    },
+    async testManagedModelProvider() {
+      throw new Error("not used");
+    },
     ...overrides
   };
 }
@@ -617,6 +646,136 @@ test("workspace launch opens daemon-provided startup workspace", async () => {
 
   assert.equal(openedWorkspaceID, "ws-start");
   assert.equal(listCalled, false);
+});
+
+test("workspace launch binds startup and handoff targets to the remote assignment", async () => {
+  const launch = createWorkspaceLaunch({
+    adapters: createAdapters(),
+    expectedWorkspaceID: "assignment-1",
+    tuttidClient: createTransportClient({
+      async getStartupWorkspace() {
+        return createWorkspaceSummary("assignment-2");
+      }
+    })
+  });
+
+  await assert.rejects(launch.openStartupWindow(), /authenticated assignment/u);
+  await assert.rejects(
+    launch.showWorkspace(null, "assignment-2"),
+    /authenticated assignment/u
+  );
+  assert.throws(
+    () => launch.showAgentWindow({ workspaceID: "assignment-2" }),
+    /authenticated assignment/u
+  );
+  await assert.rejects(
+    launch.showWorkspace(null, " assignment-1 "),
+    /authenticated assignment/u
+  );
+});
+
+test("workspace launch binds interactive preview windows to the remote assignment", async () => {
+  const calls: unknown[] = [];
+  const launch = createWorkspaceLaunch({
+    adapters: createAdapters({
+      async showRemotePreviewWindow(input) {
+        calls.push(input);
+      }
+    }),
+    expectedWorkspaceID: "assignment-1",
+    tuttidClient: createTransportClient()
+  });
+
+  await launch.showRemotePreview({
+    previewUrl: "https://preview.example.test/assignment-1/port/3000/?ticket=1",
+    workspaceID: "assignment-1"
+  });
+  assert.deepEqual(calls, [
+    {
+      previewUrl:
+        "https://preview.example.test/assignment-1/port/3000/?ticket=1",
+      workspaceID: "assignment-1"
+    }
+  ]);
+  assert.throws(
+    () =>
+      launch.showRemotePreview({
+        previewUrl: "https://preview.example.test/assignment-2/",
+        workspaceID: "assignment-2"
+      }),
+    /does not match the authenticated assignment/u
+  );
+  assert.equal(calls.length, 1);
+});
+
+test("workspace launch rejects every entry after remote authorization invalidation", async () => {
+  const events: string[] = [];
+  const launch = createWorkspaceLaunch({
+    adapters: createAdapters({
+      async showAgentWindow() {
+        events.push("agent");
+      },
+      async showWorkspaceWindow() {
+        events.push("workspace");
+      }
+    }),
+    assertAuthorized() {
+      throw new Error("remote authorization inactive");
+    },
+    expectedWorkspaceID: "assignment-1",
+    tuttidClient: createTransportClient({
+      async getStartupWorkspace() {
+        events.push("startup");
+        return createWorkspaceSummary("assignment-1");
+      }
+    })
+  });
+
+  await assert.rejects(
+    launch.openStartupWindow(),
+    /remote authorization inactive/u
+  );
+  assert.throws(
+    () => launch.showAgentWindow({ workspaceID: "assignment-1" }),
+    /remote authorization inactive/u
+  );
+  await assert.rejects(
+    launch.showWorkspace(null, "assignment-1"),
+    /remote authorization inactive/u
+  );
+  assert.deepEqual(events, []);
+});
+
+test("workspace launch does not open a window when authorization changes during startup lookup", async () => {
+  const startupWorkspace =
+    createDeferred<ReturnType<typeof createWorkspaceSummary>>();
+  const events: string[] = [];
+  let authorized = true;
+  const launch = createWorkspaceLaunch({
+    adapters: createAdapters({
+      async showWorkspaceWindow() {
+        events.push("workspace");
+      }
+    }),
+    assertAuthorized() {
+      if (!authorized) {
+        throw new Error("remote authorization inactive");
+      }
+    },
+    expectedWorkspaceID: "assignment-1",
+    tuttidClient: createTransportClient({
+      getStartupWorkspace() {
+        return startupWorkspace.promise;
+      }
+    })
+  });
+
+  const open = launch.openStartupWindow();
+  authorized = false;
+  startupWorkspace.resolve(createWorkspaceSummary("assignment-1"));
+
+  await assert.rejects(open, /remote authorization inactive/u);
+  assert.deepEqual(events, []);
 });
 
 test("workspace launch opens the existing personal workspace when no startup workspace is set", async () => {

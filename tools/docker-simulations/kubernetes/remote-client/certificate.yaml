@@ -1,0 +1,16 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: sandbox-singularity-x-ai-tls
+  namespace: tutti-sandbox-v1
+  labels:
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+    tutti.singularity-x.ai/transport: direct-apiwebsecure
+spec:
+  secretName: sandbox-singularity-x-ai-tls
+  issuerRef:
+    name: cloudflare-dns01
+    kind: ClusterIssuer
+    group: cert-manager.io
+  dnsNames:
+    - sandbox.singularity-x.ai

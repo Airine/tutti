@@ -1,0 +1,84 @@
+name: Enterprise Remote Client Composition Smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/desktop-enterprise-remote-client-smoke.yml"
+      - "apps/desktop/**"
+      - "packages/**"
+      - "tools/scripts/desktop-enterprise-remote-client-smoke.test.mjs"
+      - "tools/scripts/enterprise-remote-client-smoke-exit.d.mts"
+      - "tools/scripts/enterprise-remote-client-smoke-exit.mjs"
+      - "tools/scripts/run-desktop-enterprise-remote-client-smoke.mjs"
+      - ".node-version"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  client-composition-smoke:
+    name: Real Electron client-composition fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate smoke runner safety contract
+        run: node --test tools/scripts/desktop-enterprise-remote-client-smoke.test.mjs
+
+      - name: Install headless display runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xauth xvfb
+
+      - name: Run Enterprise Remote client-composition fixture
+        run: >-
+          xvfb-run --auto-servernum
+          --server-args="-screen 0 1440x900x24 -nolisten tcp"
+          pnpm --filter @tutti-os/desktop test:enterprise-remote-client-smoke
+
+      - name: Upload successful client-composition evidence
+        if: ${{ success() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: tutti-enterprise-remote-client-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .tmp/enterprise-remote-client-smoke/evidence/summary.json
+            .tmp/enterprise-remote-client-smoke/evidence/run.log
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload sanitized runner failure evidence
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: tutti-enterprise-remote-client-smoke-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .tmp/enterprise-remote-client-smoke/evidence/runner-failure.json
+            .tmp/enterprise-remote-client-smoke/evidence/run.log
+          if-no-files-found: warn
+          retention-days: 7

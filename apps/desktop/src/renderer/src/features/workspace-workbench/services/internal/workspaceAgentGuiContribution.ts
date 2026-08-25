@@ -49,6 +49,10 @@ import {
   workspaceWorkbenchDesktopI18nKeys,
   type WorkspaceWorkbenchDesktopI18nRuntime
 } from "@shared/i18n";
+import type {
+  DesktopRuntimeMode,
+  RemoteDesktopCapability
+} from "@shared/contracts/runtime";
 import { requestWorkspaceBrowserLaunch } from "../workspaceBrowserLaunchCoordinator.ts";
 import { requestWorkspaceFilesLaunch } from "../workspaceFilesLaunchCoordinator.ts";
 import { requestWorkspaceIssueManagerLaunch } from "../workspaceIssueManagerLaunchCoordinator.ts";
@@ -91,6 +95,8 @@ export function createWorkspaceAgentGuiContribution(input: {
   reporterService?: Pick<IReporterService, "trackEvents">;
   richTextAtService: IDesktopRichTextAtService;
   runtimeApi: DesktopRuntimeApi;
+  remoteCapabilities: readonly RemoteDesktopCapability[];
+  runtimeMode: DesktopRuntimeMode;
   workspaceAgentActivityService: IWorkspaceAgentActivityService;
   workspaceFileManagerService: IWorkspaceFileManagerService;
   workspaceUserProjectService: IWorkspaceUserProjectService;
@@ -109,6 +115,8 @@ export function createWorkspaceAgentGuiContribution(input: {
     reporterService: input.reporterService,
     richTextAtService: input.richTextAtService,
     runtimeApi: input.runtimeApi,
+    remoteCapabilities: input.remoteCapabilities,
+    runtimeMode: input.runtimeMode,
     workspaceAgentActivityService: input.workspaceAgentActivityService,
     workspaceFileManagerService: input.workspaceFileManagerService,
     workspaceUserProjectService: input.workspaceUserProjectService,
@@ -136,6 +144,8 @@ export function createWorkspaceAgentGuiContribution(input: {
       },
       launchGroupChat: requestGroupChatLaunch,
       openBrowserUrl: requestWorkspaceBrowserLaunch,
+      remoteCapabilities: input.remoteCapabilities,
+      runtimeMode: input.runtimeMode,
       workspaceId: input.workspaceId
     });
   };
@@ -177,6 +187,7 @@ export function createWorkspaceAgentGuiContribution(input: {
       defaultProviderTargetId: input.defaultProviderTargetId,
       contextMentionProviders:
         agentGUIWorkbenchHostInput.contextMentionProviders,
+      runtimeMode: input.runtimeMode,
       runtimeApi: input.runtimeApi,
       trackAgentProviderChatReady:
         agentGUIWorkbenchHostInput.trackAgentProviderChatReady,

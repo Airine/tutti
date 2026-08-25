@@ -1,0 +1,99 @@
+name: Linux Desktop Package Smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/desktop-linux-package-smoke.yml"
+      - "apps/cli/**"
+      - "apps/desktop/**"
+      - "config/**"
+      - "packages/**"
+      - "services/tuttid/**"
+      - "tools/scripts/build-desktop-package.sh"
+      - "tools/scripts/desktop-linux-package-smoke.test.mjs"
+      - "tools/scripts/smoke-linux-desktop-package.mjs"
+      - "go.work"
+      - "go.work.sum"
+      - ".node-version"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  package-smoke:
+    name: Build and start unsigned AppImage
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.24.5"
+          cache-dependency-path: |
+            go.work
+            go.work.sum
+            apps/cli/go.mod
+            packages/agent/daemon/go.mod
+            packages/agent/daemon/go.sum
+            packages/agent/store-sqlite/go.mod
+            packages/appcli/core/go.mod
+            packages/auth/bridge-go/go.mod
+            packages/events/stream-go/go.mod
+            packages/execution/backend/go.mod
+            packages/workbench/service/go.mod
+            packages/workspace/files/go.mod
+            packages/workspace/issues/go.mod
+            services/tuttid/go.mod
+            services/tuttid/go.sum
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install headless display runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xauth xvfb
+
+      - name: Build unsigned Linux AppImage
+        run: pnpm --filter @tutti-os/desktop build:linux
+
+      - name: Smoke extracted package
+        run: >-
+          xvfb-run --auto-servernum
+          --server-args="-screen 0 1440x900x24 -nolisten tcp"
+          node ./tools/scripts/smoke-linux-desktop-package.mjs
+
+      - name: Upload package smoke evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: tutti-linux-desktop-package-smoke-${{ github.run_id }}
+          path: |
+            apps/desktop/dist/*.AppImage
+            apps/desktop/dist/*.AppImage.sha256
+            .tmp/linux-desktop-package-smoke/**
+          if-no-files-found: warn
+          retention-days: 7

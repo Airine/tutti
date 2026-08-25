@@ -11,6 +11,7 @@ var (
 	ErrFileTooLarge          = errors.New("workspace file is too large")
 	ErrInvalidUploadSource   = errors.New("workspace file upload source is invalid")
 	ErrPathEscapesRoot       = errors.New("workspace file path escapes root")
+	ErrReadOnlyPath          = errors.New("workspace file path is read-only")
 	ErrResolverNotConfigured = errors.New("workspace resolver is not configured")
 	ErrRootDeleteForbidden   = errors.New("workspace root cannot be deleted")
 	ErrWorkspaceNotFound     = errors.New("workspace not found")

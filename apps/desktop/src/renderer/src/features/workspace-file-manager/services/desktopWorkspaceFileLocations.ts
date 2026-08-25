@@ -4,6 +4,7 @@ import type {
   WorkspaceFileLocation,
   WorkspaceFileLocationSection
 } from "@tutti-os/workspace-file-manager/services";
+import type { DesktopRuntimeMode } from "@shared/contracts/runtime";
 import { translate } from "../../../i18n/appRuntime.ts";
 import type { IWorkspaceUserProjectService } from "../../workspace-user-project/index.ts";
 
@@ -11,11 +12,17 @@ export const DESKTOP_WORKSPACE_FILE_PROJECT_SECTION_ID = "project";
 export const DESKTOP_WORKSPACE_FILE_LOCAL_SECTION_ID = "local";
 export const DESKTOP_WORKSPACE_FILE_RECENT_LOCATION_ID = "local:recent";
 export const DESKTOP_WORKSPACE_FILE_HOME_LOCATION_ID = "local:home";
+export const DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID = "remote:workspace";
+export const DESKTOP_WORKSPACE_FILE_REMOTE_ROOT = "/workspace";
 
 export function buildDesktopWorkspaceFileLocationSections(input: {
   homeDirectory: string;
   projects: readonly WorkspaceUserProject[];
+  runtimeMode?: DesktopRuntimeMode;
 }): WorkspaceFileLocationSection[] {
+  if (input.runtimeMode === "remote") {
+    return buildRemoteWorkspaceFileLocationSections();
+  }
   return [
     {
       id: DESKTOP_WORKSPACE_FILE_PROJECT_SECTION_ID,
@@ -32,20 +39,25 @@ export function buildDesktopWorkspaceFileLocationSections(input: {
 
 export async function loadDesktopWorkspaceFileLocationSections(input: {
   homeDirectory: string;
+  runtimeMode?: DesktopRuntimeMode;
   workspaceUserProjectService?: Pick<
     IWorkspaceUserProjectService,
     "ensureLoaded" | "getSnapshot"
   > | null;
 }): Promise<WorkspaceFileLocationSection[]> {
-  await input.workspaceUserProjectService?.ensureLoaded();
+  if (input.runtimeMode !== "remote") {
+    await input.workspaceUserProjectService?.ensureLoaded();
+  }
   return buildDesktopWorkspaceFileLocationSections({
     homeDirectory: input.homeDirectory,
-    projects: input.workspaceUserProjectService?.getSnapshot().projects ?? []
+    projects: input.workspaceUserProjectService?.getSnapshot().projects ?? [],
+    runtimeMode: input.runtimeMode
   });
 }
 
 export function getCurrentDesktopWorkspaceFileLocationSections(input: {
   homeDirectory: string;
+  runtimeMode?: DesktopRuntimeMode;
   workspaceUserProjectService?: Pick<
     IWorkspaceUserProjectService,
     "getSnapshot"
@@ -53,7 +65,8 @@ export function getCurrentDesktopWorkspaceFileLocationSections(input: {
 }): WorkspaceFileLocationSection[] {
   return buildDesktopWorkspaceFileLocationSections({
     homeDirectory: input.homeDirectory,
-    projects: input.workspaceUserProjectService?.getSnapshot().projects ?? []
+    projects: input.workspaceUserProjectService?.getSnapshot().projects ?? [],
+    runtimeMode: input.runtimeMode
   });
 }
 
@@ -61,7 +74,11 @@ export function resolveDesktopWorkspaceFileDefaultLocationId(input: {
   composerSelectedProjectPath?: string | null;
   preferredProject?: WorkspaceUserProject | null;
   projects: readonly WorkspaceUserProject[];
+  runtimeMode?: DesktopRuntimeMode;
 }): string {
+  if (input.runtimeMode === "remote") {
+    return DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID;
+  }
   const project =
     input.preferredProject ??
     findWorkspaceUserProjectByPath(
@@ -73,6 +90,26 @@ export function resolveDesktopWorkspaceFileDefaultLocationId(input: {
   return project
     ? desktopWorkspaceFileProjectLocationId(project)
     : DESKTOP_WORKSPACE_FILE_HOME_LOCATION_ID;
+}
+
+function buildRemoteWorkspaceFileLocationSections(): WorkspaceFileLocationSection[] {
+  return [
+    {
+      id: DESKTOP_WORKSPACE_FILE_LOCAL_SECTION_ID,
+      label: translate("workspace.referenceSources.remoteWorkspaceSourceLabel"),
+      locations: [
+        {
+          id: DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID,
+          kind: "directory",
+          label: translate(
+            "workspace.referenceSources.remoteWorkspaceLocationLabel"
+          ),
+          path: DESKTOP_WORKSPACE_FILE_REMOTE_ROOT,
+          referenceNodeId: DESKTOP_WORKSPACE_FILE_REMOTE_ROOT
+        }
+      ]
+    }
+  ];
 }
 
 function desktopWorkspaceFileProjectLocationId(

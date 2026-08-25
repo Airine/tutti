@@ -1,0 +1,19 @@
+[Unit]
+Description=Tutti Assignment localhost preview fixture
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sandbox
+Group=sandbox
+Environment=PORT=4173
+ExecStart=/opt/tutti/node/bin/node /opt/tutti/preview-proxy/server.mjs
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

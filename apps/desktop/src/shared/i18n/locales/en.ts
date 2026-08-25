@@ -109,7 +109,9 @@ export const en = {
       help: "Help",
       openPerfMonitor: "Open Perf Monitor DevTools",
       quit: "Quit Tutti",
-      upToDateDetail: "Tutti {{version}} is currently the latest version.",
+      signOutAndQuit: "Sign Out and Quit",
+      upToDateDetail:
+        "{{applicationName}} {{version}} is currently the latest version.",
       upToDateMessage: "You're up to date!",
       view: "View",
       window: "Window"
@@ -255,6 +257,8 @@ export const en = {
       issueSourceLabel: "Tasks",
       localSourceLabel: "Local",
       projectSourceLabel: "Projects",
+      remoteWorkspaceLocationLabel: "Assignment workspace",
+      remoteWorkspaceSourceLabel: "Workspace",
       sidebarDesktop: "Desktop",
       sidebarDocuments: "Documents",
       sidebarDownloads: "Downloads",
@@ -616,9 +620,9 @@ export const en = {
         },
         browserUseConnectionModeSaveFailed:
           "We couldn't update the browser connection setting right now.",
-        agentDiagnosticsReportingLabel: "Targeted reporting",
+        agentDiagnosticsReportingLabel: "Environment diagnostics",
         agentDiagnosticsReportingDescription:
-          "When an environment problem is detected, send fuller diagnostics (CLI paths, endpoints, proxy address, error details) to help us debug. The account email is never sent.",
+          "When an Agent environment problem is detected, send CLI paths, service endpoints, proxy addresses, and error details to your organization's Sandbox system. Account email, prompts, responses, and credentials are never sent.",
         languageDescription:
           "Applies to all open windows now and new windows after restart",
         languageLabel: "Language",
@@ -858,10 +862,43 @@ export const en = {
         appWebview: "Workspace app",
         browser: "Browser",
         files: "Files",
+        gitDiff: "Workspace changes",
         imageFile: "Image file",
         issues: "Issues",
+        mergeRequest: "Merge Request",
+        remotePreview: "Remote Preview",
         textFile: "Text file",
         terminal: "Terminal"
+      },
+      gitDiff: {
+        empty: "No staged, unstaged, or untracked changes.",
+        error: "Workspace changes are unavailable. Try refreshing.",
+        loading: "Loading workspace changes...",
+        notGitRepository: "The assignment workspace is not a Git repository.",
+        refresh: "Refresh",
+        staged: "Staged changes",
+        tooLarge: "The workspace diff is too large to display safely.",
+        unstaged: "Unstaged changes",
+        untracked: "Untracked files"
+      },
+      mergeRequest: {
+        branchPair: "{{source}} → {{target}}",
+        ensure: "Create or update",
+        ensureFailed:
+          "Could not create or update the assignment merge request.",
+        ensuring: "Creating or updating...",
+        loading: "Loading merge request...",
+        noBranch: "Branch details unavailable",
+        refresh: "Refresh",
+        statusClosed: "Closed",
+        statusMerged: "Merged",
+        statusOpen: "Open",
+        statusUnavailable: "Unavailable",
+        titleFallback: "Assignment merge request",
+        unavailableDescription:
+          "Merge-request status is not available for this assignment yet.",
+        updatedAt: "Updated {{value}}",
+        urlLabel: "Merge request link"
       },
       filePreview: {
         loading: "Loading...",
@@ -873,6 +910,19 @@ export const en = {
         unsaved: "Unsaved changes",
         unsupportedFallback:
           "Preview is not supported yet. Opening with your local app."
+      },
+      remotePreview: {
+        description: "Enter a port and relative path to open the preview.",
+        error: "Unable to load preview.",
+        loading: "Loading preview...",
+        open: "Open",
+        opened: "The interactive preview is open in a protected window.",
+        pathLabel: "Path",
+        pathPlaceholder: "relative/path",
+        portLabel: "Port",
+        portPlaceholder: "1–65535",
+        refresh: "Refresh",
+        title: "Remote Preview"
       },
       filesLaunch: {
         openFailedDescription:

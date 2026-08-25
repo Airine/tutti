@@ -16,7 +16,12 @@ import {
   resolveWorkspaceImageMimeType,
   resolveWorkspaceVideoMimeType
 } from "@tutti-os/workspace-file-preview";
-import type { DesktopHostFilesApi } from "@preload/types";
+import type { DesktopHostFilesApi, DesktopRuntimeApi } from "@preload/types";
+import type {
+  DesktopRuntimeMode,
+  RemoteDesktopCapability
+} from "@shared/contracts/runtime";
+import { readDesktopWorkspacePreview } from "./desktopWorkspacePreviewReader.ts";
 
 export function createDesktopWorkspaceFileReferenceAdapter(input: {
   hostFilesApi: DesktopHostFilesApi;
@@ -26,11 +31,33 @@ export function createDesktopWorkspaceFileReferenceAdapter(input: {
     >,
     workspaceId: string
   ) => Promise<boolean> | boolean;
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
+  remoteCapabilities?: readonly RemoteDesktopCapability[];
+  runtimeMode: DesktopRuntimeMode;
   tuttidClient: TuttidClient;
   workspaceId: string;
 }): WorkspaceFileReferenceAdapter {
   const { hostFilesApi, openCanvasFilePreview, tuttidClient, workspaceId } =
     input;
+  const filesEnabled =
+    input.runtimeMode === "local" ||
+    input.remoteCapabilities?.includes("files") === true;
+  const requireFilesCapability = (): void => {
+    if (!filesEnabled) {
+      throw new DOMException(
+        "Remote desktop capability is not authorized: files",
+        "NotAllowedError"
+      );
+    }
+  };
+  const localHostActions =
+    input.runtimeMode === "local"
+      ? createLocalWorkspaceFileReferenceActions({
+          hostFilesApi,
+          openCanvasFilePreview,
+          workspaceId
+        })
+      : {};
 
   return {
     async loadReferenceTree({
@@ -39,6 +66,7 @@ export function createDesktopWorkspaceFileReferenceAdapter(input: {
       prefetchDepth = 4,
       workspaceId
     }) {
+      requireFilesCapability();
       const response = await tuttidClient.getWorkspaceFileTreeSnapshot(
         workspaceId,
         {
@@ -56,6 +84,7 @@ export function createDesktopWorkspaceFileReferenceAdapter(input: {
       } satisfies WorkspaceFileReferenceTreeSnapshot;
     },
     async listDirectory({ path, workspaceId }) {
+      requireFilesCapability();
       const response = await tuttidClient.listWorkspaceFileDirectory(
         workspaceId,
         { path: path ?? undefined }
@@ -67,6 +96,7 @@ export function createDesktopWorkspaceFileReferenceAdapter(input: {
       };
     },
     async listRecentReferences({ limit = 30, signal, workspaceId }) {
+      requireFilesCapability();
       const response = await tuttidClient.listWorkspaceRecentFiles(
         workspaceId,
         { limit },
@@ -74,6 +104,79 @@ export function createDesktopWorkspaceFileReferenceAdapter(input: {
       );
       return response.entries.map((entry) => mapFileReferenceEntry(entry));
     },
+    ...localHostActions,
+    async readReferencePreview({ reference, workspaceId }) {
+      requireFilesCapability();
+      const previewKind = classifyWorkspaceFilePreviewKind(reference);
+      if (!previewKind || isTerminalReferencePath(reference.path)) {
+        return null;
+      }
+      const name = resolveWorkspaceFilePreviewName(reference);
+      const path = reference.path.trim();
+      return {
+        bytes: await readDesktopWorkspacePreview({
+          hostFilesApi,
+          path,
+          runtimeApi: input.runtimeApi,
+          tuttidClient,
+          workspaceId
+        }),
+        contentType:
+          previewKind === "image"
+            ? resolveWorkspaceImageMimeType(name)
+            : previewKind === "video"
+              ? resolveWorkspaceVideoMimeType(name)
+              : "text/plain;charset=utf-8",
+        kind: previewKind
+      };
+    },
+    async refreshTree() {
+      // The desktop host has no dedicated tree invalidation surface yet.
+    },
+    async searchReferences({
+      limit = 30,
+      query,
+      filters,
+      within,
+      signal,
+      workspaceId
+    }) {
+      requireFilesCapability();
+      const response = await tuttidClient.searchWorkspaceFiles(
+        workspaceId,
+        {
+          limit,
+          query,
+          ...(filters && filters.length > 0 ? { filters } : {}),
+          ...(within ? { within } : {})
+        },
+        { signal }
+      );
+      return response.entries.map((entry) => mapFileReferenceEntry(entry));
+    }
+  };
+}
+
+function createLocalWorkspaceFileReferenceActions(input: {
+  hostFilesApi: DesktopHostFilesApi;
+  openCanvasFilePreview?: (
+    target: NonNullable<
+      ReturnType<typeof resolveWorkspaceFileActivationTarget>
+    >,
+    workspaceId: string
+  ) => Promise<boolean> | boolean;
+  workspaceId: string;
+}): Pick<
+  WorkspaceFileReferenceAdapter,
+  | "listOpenWithApplications"
+  | "openReference"
+  | "openReferenceWithApplication"
+  | "openReferenceWithOtherApplication"
+  | "revealReference"
+> {
+  const { hostFilesApi, openCanvasFilePreview, workspaceId } = input;
+
+  return {
     async openReference(reference) {
       const trimmedPath = reference.path.trim();
       if (trimmedPath === "~" || trimmedPath.startsWith("~/")) {
@@ -127,47 +230,6 @@ export function createDesktopWorkspaceFileReferenceAdapter(input: {
         workspaceId,
         reference.path.trim()
       );
-    },
-    async readReferencePreview({ reference, workspaceId }) {
-      const previewKind = classifyWorkspaceFilePreviewKind(reference);
-      if (!previewKind || isTerminalReferencePath(reference.path)) {
-        return null;
-      }
-      const name = resolveWorkspaceFilePreviewName(reference);
-      const path = reference.path.trim();
-      return {
-        bytes: await hostFilesApi.readPreviewFile(workspaceId, path),
-        contentType:
-          previewKind === "image"
-            ? resolveWorkspaceImageMimeType(name)
-            : previewKind === "video"
-              ? resolveWorkspaceVideoMimeType(name)
-              : "text/plain;charset=utf-8",
-        kind: previewKind
-      };
-    },
-    async refreshTree() {
-      // The desktop host has no dedicated tree invalidation surface yet.
-    },
-    async searchReferences({
-      limit = 30,
-      query,
-      filters,
-      within,
-      signal,
-      workspaceId
-    }) {
-      const response = await tuttidClient.searchWorkspaceFiles(
-        workspaceId,
-        {
-          limit,
-          query,
-          ...(filters && filters.length > 0 ? { filters } : {}),
-          ...(within ? { within } : {})
-        },
-        { signal }
-      );
-      return response.entries.map((entry) => mapFileReferenceEntry(entry));
     }
   };
 }

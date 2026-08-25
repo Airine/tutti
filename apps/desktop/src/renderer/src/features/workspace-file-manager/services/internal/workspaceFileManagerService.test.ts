@@ -12,7 +12,11 @@ import {
 } from "@tutti-os/workspace-file-manager/services";
 import type { WorkspaceUserProject } from "@tutti-os/workspace-user-project/contracts";
 import type { NotificationService } from "@tutti-os/ui-notifications";
-import type { DesktopHostFilesApi, DesktopPlatformApi } from "@preload/types";
+import type {
+  DesktopHostFilesApi,
+  DesktopPlatformApi,
+  DesktopRuntimeApi
+} from "@preload/types";
 import type { ReporterEventInput } from "../../../analytics/services/reporterService.interface.ts";
 import { applyLocale } from "../../../../i18n/runtime.ts";
 import {
@@ -24,6 +28,8 @@ import {
   DESKTOP_WORKSPACE_FILE_LOCAL_SECTION_ID,
   DESKTOP_WORKSPACE_FILE_PROJECT_SECTION_ID,
   DESKTOP_WORKSPACE_FILE_RECENT_LOCATION_ID,
+  DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID,
+  DESKTOP_WORKSPACE_FILE_REMOTE_ROOT,
   buildDesktopWorkspaceFileLocationSections
 } from "../desktopWorkspaceFileLocations.ts";
 import { createDesktopWorkspaceFileManagerAdapter } from "./desktopWorkspaceFileManagerAdapter.ts";
@@ -125,6 +131,59 @@ test("workspace file manager service defaults new sessions to the user home dire
   const session = service.getSession("workspace-1", copy);
 
   assert.equal(session.store.currentDirectoryPath, "/Users/local");
+});
+
+test("workspace file manager projects Remote sessions onto the fixed assignment root", async () => {
+  const dependencies = createDependenciesStub();
+  const userProjects = createWorkspaceUserProjectServiceStub();
+  dependencies.runtimeMode = "remote";
+  dependencies.remoteCapabilities = ["files"];
+  dependencies.workspaceUserProjectService = userProjects.service;
+  const service = new WorkspaceFileManagerService(dependencies);
+  const copy = createWorkspaceFileManagerI18nRuntime(
+    createI18nRuntime({
+      dictionaries: [workspaceFileManagerI18nResources.en]
+    })
+  );
+
+  const session = service.getSession("assignment-1", copy, {
+    currentDirectoryPath: "/Users/local/secret",
+    navigationBackStack: [
+      "/workspace/src",
+      "/workspace/../secret",
+      "/Users/local"
+    ],
+    navigationForwardStack: ["/workspace/docs"],
+    schemaVersion: 3,
+    selectedLocationId: DESKTOP_WORKSPACE_FILE_HOME_LOCATION_ID
+  });
+  await flushMicrotasks();
+
+  assert.equal(
+    session.store.currentDirectoryPath,
+    DESKTOP_WORKSPACE_FILE_REMOTE_ROOT
+  );
+  assert.equal(
+    session.store.selectedLocationId,
+    DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID
+  );
+  assert.deepEqual(session.store.navigationBackStack, ["/workspace/src"]);
+  assert.deepEqual(session.store.navigationForwardStack, ["/workspace/docs"]);
+  assert.deepEqual(
+    session.store.locationSections.flatMap((section) =>
+      section.locations.map((location) => ({
+        id: location.id,
+        path: location.kind === "directory" ? location.path : null
+      }))
+    ),
+    [
+      {
+        id: DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID,
+        path: DESKTOP_WORKSPACE_FILE_REMOTE_ROOT
+      }
+    ]
+  );
+  assert.equal(userProjects.ensureLoadedCalls, 0);
 });
 
 test("workspace file manager service checks whether an entry exists by listing its parent", async () => {
@@ -632,6 +691,114 @@ test("desktop workspace file manager adapter forwards recent and scoped search r
   assert.equal(searchWithin, "/Users/local/repo");
 });
 
+test("desktop workspace file manager omits local export and picker actions remotely", async () => {
+  const dependencies = createDependenciesStub();
+  const adapter = createDesktopWorkspaceFileManagerAdapter(
+    {
+      ...dependencies,
+      notifyPreviewUnsupportedFallback() {},
+      notifyRevealFailed() {},
+      runtimeMode: "remote"
+    },
+    () => "en"
+  );
+
+  for (const action of [
+    adapter.copyEntriesToClipboard,
+    adapter.importFiles,
+    adapter.importPaths,
+    adapter.listOpenWithApplications,
+    adapter.openFileInAppBrowser,
+    adapter.openFileInDefaultBrowser,
+    adapter.openFileInSystemDefault,
+    adapter.openFileWithApplication,
+    adapter.openFileWithOtherApplication,
+    adapter.resolveDroppedPaths,
+    adapter.revealEntry
+  ]) {
+    assert.equal(action, undefined);
+  }
+  assert.deepEqual(
+    await adapter.activateFile?.(
+      {
+        entry: {
+          hasChildren: false,
+          kind: "file",
+          mtimeMs: null,
+          name: "notes.txt",
+          path: "/workspace/notes.txt",
+          sizeBytes: 5
+        },
+        target: null
+      },
+      "assignment-1"
+    ),
+    { disposition: "unsupported" }
+  );
+});
+
+test("desktop workspace file manager rejects Gateway access without files capability", async () => {
+  const dependencies = createDependenciesStub();
+  let calls = 0;
+  dependencies.runtimeMode = "remote";
+  dependencies.remoteCapabilities = ["agent"];
+  dependencies.tuttidClient.listWorkspaceFileDirectory = async () => {
+    calls += 1;
+    throw new Error("must not reach the Gateway");
+  };
+  const adapter = createDesktopWorkspaceFileManagerAdapter(
+    {
+      ...dependencies,
+      notifyPreviewUnsupportedFallback() {},
+      notifyRevealFailed() {}
+    },
+    () => "en"
+  );
+
+  await assert.rejects(
+    adapter.listDirectory?.({
+      path: "/workspace",
+      workspaceID: "assignment-1"
+    }) ?? Promise.resolve(),
+    (error: unknown) =>
+      error instanceof DOMException && error.name === "NotAllowedError"
+  );
+  assert.equal(calls, 0);
+
+  const service = new WorkspaceFileManagerService(dependencies);
+  assert.equal(
+    await service.entryExists({
+      path: "/workspace/file.txt",
+      workspaceID: "assignment-1"
+    }),
+    false
+  );
+  assert.equal(calls, 0);
+});
+
+test("workspace file manager does not ask the host to resolve icons remotely", async () => {
+  const dependencies = createDependenciesStub();
+  let hostCalls = 0;
+  dependencies.runtimeMode = "remote";
+  dependencies.hostFilesApi.resolveEntryIcon = async () => {
+    hostCalls += 1;
+    return "tutti-workspace-file-icon://assignment-1/icon";
+  };
+  const service = new WorkspaceFileManagerService(dependencies);
+
+  const iconUrl = await service.resolveEntryIconUrl("assignment-1", {
+    hasChildren: false,
+    kind: "file",
+    mtimeMs: null,
+    name: "notes.txt",
+    path: "/workspace/notes.txt",
+    sizeBytes: 5
+  });
+
+  assert.equal(iconUrl, null);
+  assert.equal(hostCalls, 0);
+});
+
 async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
@@ -747,9 +914,11 @@ function createDependenciesStub(): {
     DesktopPlatformApi,
     "homeDirectory" | "os" | "resolveDroppedPaths"
   >;
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
+  runtimeMode: WorkspaceFileManagerServiceDependencies["runtimeMode"];
 } & Pick<
   WorkspaceFileManagerServiceDependencies,
-  "reporterService" | "workspaceUserProjectService"
+  "remoteCapabilities" | "reporterService" | "workspaceUserProjectService"
 > {
   const fail = () => {
     throw new Error(
@@ -792,6 +961,7 @@ function createDependenciesStub(): {
       dismissAccountRegistrationCreditsReward: fail,
       logoutAccount: fail,
       applyWorkspaceGitPatch: fail,
+      readWorkspaceGitDiff: fail,
       listCliCapabilities: fail,
       listWorkspaceAppMentionCandidates: fail,
       addWorkspaceIssueContextRefs: fail,
@@ -920,13 +1090,26 @@ function createDependenciesStub(): {
       updateWorkspaceIssueTask: fail,
       updateWorkspace: fail,
       uploadWorkspaceFiles: fail,
-      useUserProject: fail
+      useUserProject: fail,
+      listManagedModelProviders: fail,
+      listManagedModelProviderModels: fail,
+      putManagedModelProvider: fail,
+      deleteManagedModelProvider: fail,
+      testManagedModelProvider: fail
     },
     platformApi: {
       homeDirectory: "/Users/local",
       os: "darwin",
       resolveDroppedPaths: fail
-    }
+    },
+    runtimeApi: {
+      getBackendConfig: async () => ({
+        accessToken: "test-token",
+        baseUrl: "http://127.0.0.1:4000",
+        mode: "local"
+      })
+    },
+    runtimeMode: "local"
   };
 }
 

@@ -1,0 +1,23 @@
+[Unit]
+Description=Load reviewed images into the Assignment rootless Docker Engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sandbox
+Group=sandbox
+EnvironmentFile=/etc/tutti/runtime.env
+ExecStartPre=/bin/bash -c 'for attempt in $(seq 1 180); do docker info >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
+ExecStart=/usr/local/sbin/tutti-runtime-images-load
+RemainAfterExit=yes
+TimeoutStartSec=900
+StandardOutput=journal+console
+StandardError=journal+console
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/workspace /run/tutti-docker
+
+[Install]
+WantedBy=multi-user.target

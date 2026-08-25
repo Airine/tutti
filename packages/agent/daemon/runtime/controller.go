@@ -41,7 +41,11 @@ type Controller struct {
 	lifecycleLocks              map[string]*sessionLifecycleLock
 	hub                         *EventHub
 	reporter                    ActivityReporter
+	reportMu                    sync.Mutex
 	reportCh                    chan reportRequest
+	reportDone                  chan struct{}
+	reportClosed                bool
+	shutdown                    controllerShutdownState
 }
 
 type sessionLifecycleLock struct {
@@ -117,6 +121,7 @@ func NewController(adapters []Adapter, reporter ActivityReporter) *Controller {
 	if reporter != nil {
 		if _, ok := reporter.(asyncActivityReporter); !ok {
 			controller.reportCh = make(chan reportRequest, 1024)
+			controller.reportDone = make(chan struct{})
 			go controller.runReportWorker()
 		}
 	}
@@ -153,16 +158,25 @@ func NewDefaultControllerWithOptions(
 	options ControllerOptions,
 ) *Controller {
 	host := options.HostMetadata
-	adapters := []Adapter{
-		newDefaultClaudeCodeAdapter(transport, host, options.ProviderCommandResolver),
-		NewCodexAppServerAdapterWithHostMetadataAndCommandResolver(transport, host, options.ProviderCommandResolver),
-		NewTuttiAgentAppServerAdapterWithHostMetadata(transport, host),
-		NewCursorAdapterWithHostMetadata(transport, host),
-		NewNexightAdapterWithHostMetadata(transport, host),
-		NewHermesAdapterWithHostMetadata(transport, host),
-		NewOpenClawAdapterWithHostMetadata(transport, host),
-		NewOpenCodeAdapterWithHostMetadata(transport, host),
+	commandResolver := providerCommandResolverForMode(options.ProviderCommandResolver, options.ProviderCommandMode)
+	cursorCommandResolver := commandResolver
+	if cursorCommandResolver == nil {
+		cursorCommandResolver = cursorACPCommandResolver
 	}
+	adapters := []Adapter{
+		newDefaultClaudeCodeAdapter(transport, host, commandResolver, options.ProviderCommandMode),
+		NewCodexAppServerAdapterWithHostMetadataAndCommandResolver(transport, host, commandResolver),
+		newTuttiAgentAppServerAdapterWithHostMetadataAndCommandResolver(transport, host, commandResolver),
+		newCursorAdapterWithHostMetadata(transport, host, cursorCommandResolver),
+		newNexightAdapterWithHostMetadataAndCommandResolver(transport, host, commandResolver),
+		newHermesAdapterWithHostMetadataAndCommandResolver(transport, host, commandResolver),
+		newOpenClawAdapterWithHostMetadataAndCommandResolver(transport, host, commandResolver),
+		newOpenCodeAdapterWithHostMetadataAndCommandResolver(transport, host, commandResolver),
+		newPiAdapterWithHostMetadataAndCommandResolver(transport, host, commandResolver),
+		newPenguinAdapterWithHostMetadataAndCommandResolver(transport, host, commandResolver),
+		newKimiCodeAdapterWithHostMetadataAndCommandResolver(transport, host, commandResolver),
+	}
+	setHostRuntimeDiscoveryAllowed(adapters, !providerCommandModeRequiresResolver(options.ProviderCommandMode))
 	setProviderLaunchPreparer(adapters, options.ProviderLaunchPreparer)
 	return NewController(adapters, reporter)
 }
@@ -171,16 +185,26 @@ func newDefaultClaudeCodeAdapter(
 	transport ProcessTransport,
 	host HostMetadata,
 	commandResolver ProviderCommandResolver,
+	commandMode ProviderCommandMode,
 ) Adapter {
+	if providerCommandModeRequiresResolver(commandMode) {
+		return newClaudeCodeAdapterWithHostMetadata(transport, host, commandResolver)
+	}
 	if claudeCodeSDKRuntimeEnabled() {
-		return NewClaudeCodeSDKAdapter(transport)
+		return newClaudeCodeSDKAdapterWithCommandResolver(transport, commandResolver)
 	}
 	return newClaudeCodeAdapterWithHostMetadata(transport, host, commandResolver)
 }
 
 func (c *Controller) Start(ctx context.Context, input StartInput) (StartResult, error) {
+	if err := c.rejectProviderStartupDuringShutdown(); err != nil {
+		return StartResult{}, err
+	}
 	c.startMu.Lock()
 	defer c.startMu.Unlock()
+	if err := c.rejectProviderStartupDuringShutdown(); err != nil {
+		return StartResult{}, err
+	}
 
 	roomID := strings.TrimSpace(input.RoomID)
 	provider := strings.TrimSpace(input.Provider)
@@ -272,8 +296,14 @@ func (c *Controller) Start(ctx context.Context, input StartInput) (StartResult, 
 }
 
 func (c *Controller) Resume(ctx context.Context, input ResumeInput) (Session, error) {
+	if err := c.rejectProviderStartupDuringShutdown(); err != nil {
+		return Session{}, err
+	}
 	c.startMu.Lock()
 	defer c.startMu.Unlock()
+	if err := c.rejectProviderStartupDuringShutdown(); err != nil {
+		return Session{}, err
+	}
 
 	roomID := strings.TrimSpace(input.RoomID)
 	agentSessionID := strings.TrimSpace(input.AgentSessionID)
@@ -457,6 +487,8 @@ func defaultPermissionModeIDForProvider(provider string) string {
 		return "agent"
 	case ProviderHermes:
 		return "yolo"
+	case ProviderPi, ProviderPenguin, ProviderKimiCode:
+		return "auto"
 	default:
 		return ""
 	}
@@ -498,6 +530,11 @@ func permissionModeIDAllowedForProvider(provider string, mode string) bool {
 		return cursorACPModeID(mode) != ""
 	case ProviderHermes:
 		return strings.TrimSpace(mode) == "yolo"
+	case ProviderPi, ProviderPenguin, ProviderKimiCode:
+		switch strings.TrimSpace(mode) {
+		case "read-only", "auto", "full-access":
+			return true
+		}
 	case ProviderOpenCode, ProviderOpenClaw:
 		return strings.TrimSpace(mode) == ""
 	}
@@ -850,6 +887,17 @@ func (c *Controller) ensureLiveAdapterSession(ctx context.Context, session Sessi
 	if !ok || probe.HasLiveSession(session) {
 		return nil
 	}
+	if err := c.rejectProviderStartupDuringShutdown(); err != nil {
+		return err
+	}
+	c.startMu.Lock()
+	defer c.startMu.Unlock()
+	if err := c.rejectProviderStartupDuringShutdown(); err != nil {
+		return err
+	}
+	if probe.HasLiveSession(session) {
+		return nil
+	}
 	if strings.TrimSpace(session.ProviderSessionID) == "" {
 		return ErrSessionDisconnected
 	}
@@ -983,65 +1031,6 @@ func liveSessionReleaseAdapter(adapter Adapter) (LiveSessionReleaseAdapter, Live
 	releaseAdapter, releaseOK := adapter.(LiveSessionReleaseAdapter)
 	probe, probeOK := adapter.(LiveSessionProbeAdapter)
 	return releaseAdapter, probe, releaseOK && probeOK
-}
-
-// CloseAllLiveSessions force-terminates every live provider process across
-// all sessions, regardless of idle time, active turns, or pending approval
-// requests. Unlike ReleaseIdleLiveSessions (the periodic reaper, which only
-// reclaims idle, non-busy sessions so it never interrupts work in
-// progress), this exists for daemon shutdown: an OS process is not killed
-// automatically just because its parent (tuttid) exits — it is reparented
-// and keeps running. A provider subprocess (e.g. a Codex app-server) left
-// behind here would keep running unmanaged, still able to act on the
-// session's working directory, until something else notices and kills it.
-// Call this once, during shutdown, before the daemon process exits.
-//
-// This only closes the provider-side process; it deliberately does not
-// mark sessions completed or delete their records, so providers that
-// support live-session resume (see LiveSessionReleaseAdapter) reconnect
-// normally the next time the daemon starts and the session resumes.
-func (c *Controller) CloseAllLiveSessions(ctx context.Context) CloseAllLiveSessionsResult {
-	var result CloseAllLiveSessionsResult
-	if c == nil {
-		return result
-	}
-	type candidate struct {
-		session Session
-		adapter Adapter
-	}
-	c.mu.Lock()
-	candidates := make([]candidate, 0, len(c.sessions))
-	for _, session := range c.sessions {
-		candidates = append(candidates, candidate{
-			session: session,
-			adapter: c.adapters[session.Provider],
-		})
-	}
-	c.mu.Unlock()
-
-	for _, cand := range candidates {
-		probe, ok := cand.adapter.(LiveSessionProbeAdapter)
-		if !ok || !probe.HasLiveSession(cand.session) {
-			continue
-		}
-		result.Scanned++
-		releaseLifecycleLock := c.acquireLifecycleLock(cand.session.RoomID, cand.session.AgentSessionID)
-		err := cand.adapter.Close(ctx, cand.session)
-		releaseLifecycleLock()
-		if err != nil {
-			result.Failed++
-			slog.Warn("agent live session shutdown close failed",
-				"event", "agent_session.shutdown_close.failed",
-				"room_id", cand.session.RoomID,
-				"agent_session_id", cand.session.AgentSessionID,
-				"provider", cand.session.Provider,
-				"error", err.Error(),
-			)
-			continue
-		}
-		result.Closed++
-	}
-	return result
 }
 
 func sessionIdleFor(session Session, nowUnixMS int64, idleAfterMS int64) bool {
@@ -3812,13 +3801,22 @@ func (c *Controller) enqueueReport(ctx context.Context, report agentsessionstore
 		"timeline_items", timelineItemsForLog,
 		"state_patches", statePatchesForLog,
 	)
+	c.reportMu.Lock()
+	if c.reportClosed {
+		c.reportMu.Unlock()
+		return
+	}
 	if c.reportCh == nil {
+		c.reportMu.Unlock()
 		c.report(request.ctx, request)
 		return
 	}
 	select {
 	case c.reportCh <- request:
+		c.reportMu.Unlock()
+		return
 	default:
+		c.reportMu.Unlock()
 		slog.Warn(
 			"agent session activity report queue full; reporting inline",
 			"event", "agent_session.activity_report.queue_full",
@@ -3837,6 +3835,7 @@ func (c *Controller) enqueueReport(ctx context.Context, report agentsessionstore
 }
 
 func (c *Controller) runReportWorker() {
+	defer close(c.reportDone)
 	coalescer := newStreamingReportCoalescer(defaultStreamingReportCoalesceWindow)
 	defer coalescer.stop()
 	for {

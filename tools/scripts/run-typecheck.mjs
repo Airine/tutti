@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   createWriteStream,
   existsSync,
@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { listWorkspacePackageManifestPaths } from "./workspace-package-manifests.mjs";
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = join(scriptDirectory, "..", "..");
@@ -85,13 +86,7 @@ console.error(`\nfull logs: ${relative(workspaceRoot, runDirectory)}`);
 process.exit(1);
 
 function loadTypecheckPackages() {
-  return gitLines([
-    "ls-files",
-    "apps/*/package.json",
-    "packages/*/*/package.json",
-    "services/tuttid/builtin-apps/*/package.json",
-    "tools/fixtures/*/package.json"
-  ])
+  return listWorkspacePackageManifestPaths({ workspaceRoot })
     .map((packageJsonPath) => {
       const packageJson = JSON.parse(
         readFileSync(join(workspaceRoot, packageJsonPath), "utf8")
@@ -214,20 +209,6 @@ function normalizeDiagnosticLine(line, packageRoot) {
 
   const absolutePath = join(workspaceRoot, packageRoot, match.groups.file);
   return `${relative(workspaceRoot, absolutePath).replaceAll("\\", "/")}${match.groups.suffix}`;
-}
-
-function gitLines(args) {
-  const result = spawnSync("git", args, {
-    cwd: workspaceRoot,
-    encoding: "utf8"
-  });
-  if (result.status !== 0) {
-    return [];
-  }
-  return result.stdout
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
 }
 
 function readOption(name) {

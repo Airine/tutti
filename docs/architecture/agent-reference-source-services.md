@@ -234,6 +234,7 @@ BrowseSession:
 - 本地源:`open` 复用文件管理器的 preview-first activation 语义:先把文件解析为 `WorkspaceFileActivationTarget`,调用当前 workspace 注册的 Tutti canvas preview launcher;若格式不支持或 launcher 未处理,再 fallback 到 host `openFile`(系统默认应用)。`readPreview` 继续走 `readPreviewFile`(受 homedir 校验)。
 - 应用产物源:**与本地文件走同一条 host 链路**。daemon 解析出的 app 文件绝对路径在 `~/.tutti/apps/workspaces/{ws}/{appId}/data/...` 下,落在 homedir 内,能通过 host 的 `isPathWithinRoot(homedir, …)` 校验;references OpenAPI 也明确这些路径"可当普通文件链接打开"。因此 `open/readPreview` 直接复用现有 `openReference/readReferencePreview`,传 `{ path: 解析绝对路径, kind:"file" }` 即可。`open` 保持文件管理器一致的 preview-first/fallback 语义,`capabilities.previewable = true`,无需新建 daemon 通道。
 - 右键菜单的 `打开方式` 与 `在 Finder/文件管理器中显示` 也属于同一组 source 自治的 host 文件动作。picker 不解析 `nodeId` 或路径,只把 `ReferenceNode` 原样交给 aggregator;本地源、应用产物源、任务产物源各自通过 `WorkspaceFileReferenceAdapter` 复用 `listOpenWithApplications` / `openFileWithApplication` / `openFileWithOtherApplication` / `revealWorkspaceFile` 等 host 能力。
+- HTML 分类与展示策略分层:source/hook 仍可产出 `status:"html"`,共享 `WorkspaceFilePreviewSurface` 读取 host policy 决定最终表现。Local 默认保留 `srcdoc` 交互预览;Enterprise Remote 必须在 workspace renderer 根部关闭 active HTML,统一降级为 React 转义后的 `<pre>` 文本。该 policy 同时覆盖 File Manager 与 AgentGUI reference picker;不能只依赖顶层 document 的 copy/drop/print 监听,因为 iframe 子文档事件不会冒泡到父文档。
 
 ### 3.5 选中确认 → 插入 composer
 

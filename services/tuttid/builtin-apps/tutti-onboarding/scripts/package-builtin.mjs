@@ -22,7 +22,15 @@ const repoRoot = path.resolve(appDir, "../../../..");
 const builtinAppsDir = path.resolve(appDir, "..");
 const packageSourceDir = path.join(appDir, "tutti-package");
 const packageRoot = path.join(appDir, "build", "package");
-const generatedDir = path.join(builtinAppsDir, "generated", "tutti-onboarding");
+const generatedRoot = path.join(builtinAppsDir, "generated");
+const generatedDir = path.join(generatedRoot, "tutti-onboarding");
+const archiveStagingDir = path.join(
+  repoRoot,
+  ".tmp",
+  "builtin-apps",
+  "staging",
+  "tutti-onboarding"
+);
 const lockDir = path.join(
   repoRoot,
   ".tmp",
@@ -42,12 +50,18 @@ const defaultCliHandlerTimeoutMs = 30000;
 const minCliHandlerTimeoutMs = 1000;
 const maxCliHandlerTimeoutMs = 600000;
 
-const args = parseArgs();
+const isDirectExecution =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === scriptPath;
+const args = isDirectExecution
+  ? parseArgs()
+  : { buildOnly: false, check: false };
 
-packageBuiltin({ checkOnly: args.check }).catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
-});
+if (isDirectExecution) {
+  packageBuiltin({ checkOnly: args.check }).catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  });
+}
 
 function parseArgs(argv = process.argv.slice(2)) {
   const parsed = { buildOnly: false, check: false };
@@ -91,20 +105,71 @@ async function packageBuiltin({ checkOnly = false } = {}) {
     const zipPath = generatedZipPath(manifest);
     await writePackageFiles(manifest);
     await validatePackageRoot(packageRoot);
-    await mkdir(generatedDir, { recursive: true });
-    const tempZipPath = path.join(
-      generatedDir,
-      `.${path.basename(zipPath)}.${process.pid}.${randomUUID()}.tmp`
-    );
-    try {
-      await run("zip", ["-qry", tempZipPath, "."], { cwd: packageRoot });
-      await rename(tempZipPath, zipPath);
-    } finally {
-      await rm(tempZipPath, { force: true });
-    }
+    await publishArchiveAtomically({
+      destinationPath: zipPath,
+      embeddedRoot: generatedRoot,
+      stagingDir: archiveStagingDir,
+      writeArchive: (tempZipPath) =>
+        run("zip", ["-qry", tempZipPath, "."], { cwd: packageRoot })
+    });
     console.log(`Created ${zipPath}`);
     return zipPath;
   });
+}
+
+export async function publishArchiveAtomically({
+  destinationPath,
+  embeddedRoot,
+  stagingDir,
+  writeArchive
+}) {
+  const resolvedDestinationPath = path.resolve(destinationPath);
+  const resolvedEmbeddedRoot = path.resolve(embeddedRoot);
+  const resolvedStagingDir = path.resolve(stagingDir);
+  if (pathIsWithin(resolvedEmbeddedRoot, resolvedStagingDir)) {
+    throw new Error(
+      "Built-in app archive staging must stay outside the embedded generated root."
+    );
+  }
+  if (typeof writeArchive !== "function") {
+    throw new Error("Built-in app archive writer is required.");
+  }
+
+  const destinationDir = path.dirname(resolvedDestinationPath);
+  await Promise.all([
+    mkdir(destinationDir, { recursive: true }),
+    mkdir(resolvedStagingDir, { recursive: true })
+  ]);
+  const [destinationInfo, stagingInfo] = await Promise.all([
+    stat(destinationDir),
+    stat(resolvedStagingDir)
+  ]);
+  if (destinationInfo.dev !== stagingInfo.dev) {
+    throw new Error(
+      "Built-in app archive staging must share a filesystem with the generated output."
+    );
+  }
+
+  const tempArchivePath = path.join(
+    resolvedStagingDir,
+    `.${path.basename(resolvedDestinationPath)}.${process.pid}.${randomUUID()}.tmp`
+  );
+  try {
+    await writeArchive(tempArchivePath);
+    await rename(tempArchivePath, resolvedDestinationPath);
+  } finally {
+    await rm(tempArchivePath, { force: true });
+  }
+}
+
+function pathIsWithin(root, candidate) {
+  const relativePath = path.relative(root, candidate);
+  return (
+    relativePath === "" ||
+    (relativePath !== ".." &&
+      !relativePath.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relativePath))
+  );
 }
 
 async function withPackageLock(callback) {

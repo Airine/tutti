@@ -3,6 +3,7 @@ package agentruntime
 import (
 	"sort"
 	"strings"
+	"sync"
 
 	activityshared "github.com/tutti-os/tutti/packages/agent/daemon/activity/events"
 )
@@ -13,6 +14,8 @@ type pendingToolCallSnapshot struct {
 }
 
 type acpTurnNormalizer struct {
+	mu                         sync.Mutex
+	terminal                   bool
 	assistantMessageID         string
 	assistantContent           strings.Builder
 	assistantSegmentCompleted  bool
@@ -25,6 +28,7 @@ type acpTurnNormalizer struct {
 	pendingToolCalls           map[string]pendingToolCallSnapshot
 	pendingCompactionMessageID string
 	suppressAssistantOutput    bool
+	allowHostDiagnostics       bool
 }
 
 // TrackCompactionNotice remembers the in-flight compaction banner so a turn
@@ -32,6 +36,11 @@ type acpTurnNormalizer struct {
 // "Compacting context." row ticking in the transcript forever.
 func (n *acpTurnNormalizer) TrackCompactionNotice(messageID string, completed bool) {
 	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
 		return
 	}
 	if completed {
@@ -69,6 +78,11 @@ func (n *acpTurnNormalizer) SetThinkingPresentation(messageKind string) {
 	if n == nil {
 		return
 	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
+		return
+	}
 	n.thinkingMessageKind = strings.TrimSpace(messageKind)
 }
 
@@ -76,14 +90,24 @@ func (n *acpTurnNormalizer) SuppressAssistantOutput() {
 	if n == nil {
 		return
 	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
+		return
+	}
 	n.suppressAssistantOutput = true
 }
 
-func newACPTurnNormalizer() *acpTurnNormalizer {
+func newACPTurnNormalizer(allowHostDiagnostics ...bool) *acpTurnNormalizer {
+	allowDiagnostics := true
+	if len(allowHostDiagnostics) > 0 {
+		allowDiagnostics = allowHostDiagnostics[0]
+	}
 	return &acpTurnNormalizer{
-		toolItemIDs:      make(map[string]string),
-		toolCallsSeen:    make(map[string]bool),
-		pendingToolCalls: make(map[string]pendingToolCallSnapshot),
+		toolItemIDs:          make(map[string]string),
+		toolCallsSeen:        make(map[string]bool),
+		pendingToolCalls:     make(map[string]pendingToolCallSnapshot),
+		allowHostDiagnostics: allowDiagnostics,
 	}
 }
 
@@ -91,7 +115,9 @@ func (n *acpTurnNormalizer) AppendAssistantChunk(session Session, turnID string,
 	if n == nil || chunk == "" {
 		return nil
 	}
-	if n.suppressAssistantOutput {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal || n.suppressAssistantOutput {
 		return nil
 	}
 	if n.assistantMessageID == "" || n.assistantSegmentCompleted {
@@ -105,6 +131,11 @@ func (n *acpTurnNormalizer) AppendAssistantChunk(session Session, turnID string,
 
 func (n *acpTurnNormalizer) AppendThinkingChunk(session Session, turnID string, chunk string) []activityshared.Event {
 	if n == nil || chunk == "" {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
 		return nil
 	}
 	if n.thinkingMessageID == "" || n.thinkingSegmentCompleted {
@@ -129,7 +160,12 @@ func (n *acpTurnNormalizer) AppendThinkingChunk(session Session, turnID string, 
 // next attempt's inspection — a continuation that streams no new assistant
 // text would otherwise re-detect the previous attempt's error tail.
 func (n *acpTurnNormalizer) CurrentAssistantText() string {
-	if n == nil || n.assistantSegmentCompleted {
+	if n == nil {
+		return ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.assistantSegmentCompleted {
 		return ""
 	}
 	return n.assistantContent.String()
@@ -139,7 +175,9 @@ func (n *acpTurnNormalizer) ApplyAssistantFinalText(finalText string) {
 	if n == nil {
 		return
 	}
-	if n.suppressAssistantOutput {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal || n.suppressAssistantOutput {
 		return
 	}
 	finalText = strings.TrimSpace(finalText)
@@ -163,7 +201,9 @@ func (n *acpTurnNormalizer) AppendAssistantSnapshot(
 	if n == nil {
 		return nil
 	}
-	if n.suppressAssistantOutput {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal || n.suppressAssistantOutput {
 		return nil
 	}
 	text = strings.TrimSpace(text)
@@ -175,7 +215,7 @@ func (n *acpTurnNormalizer) AppendAssistantSnapshot(
 		if n.assistantSegmentCompleted {
 			return nil
 		}
-		return n.Finish(session, turnID, messageStreamStateCompleted)
+		return n.finish(session, turnID, messageStreamStateCompleted)
 	}
 	if n.assistantMessageID == "" || n.assistantSegmentCompleted {
 		n.assistantMessageID = firstNonEmpty(strings.TrimSpace(messageID), newID())
@@ -183,7 +223,7 @@ func (n *acpTurnNormalizer) AppendAssistantSnapshot(
 	}
 	n.assistantContent.Reset()
 	_, _ = n.assistantContent.WriteString(text)
-	return n.Finish(session, turnID, messageStreamStateCompleted)
+	return n.finish(session, turnID, messageStreamStateCompleted)
 }
 
 func (n *acpTurnNormalizer) mergeAssistantText(next string) {
@@ -212,6 +252,15 @@ func (n *acpTurnNormalizer) Finish(session Session, turnID string, streamState s
 	if n == nil {
 		return nil
 	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
+		return nil
+	}
+	return n.finish(session, turnID, streamState)
+}
+
+func (n *acpTurnNormalizer) finish(session Session, turnID string, streamState string) []activityshared.Event {
 	events := make([]activityshared.Event, 0, 2)
 	if n.thinkingMessageID != "" && n.thinkingContent.Len() > 0 && !n.thinkingSegmentCompleted {
 		events = append(events, n.thinkingSnapshotEvent(session, turnID, streamState))
@@ -244,6 +293,11 @@ func (n *acpTurnNormalizer) FinalizeThinkingItem(session Session, turnID string,
 	if n == nil {
 		return nil
 	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
+		return nil
+	}
 	if fullText != "" {
 		if n.thinkingMessageID == "" || n.thinkingSegmentCompleted {
 			n.thinkingMessageID = newID()
@@ -256,11 +310,20 @@ func (n *acpTurnNormalizer) FinalizeThinkingItem(session Session, turnID string,
 	} else if !n.hasStreamingThinkingSegment() {
 		return nil
 	}
-	return n.Finish(session, turnID, messageStreamStateCompleted)
+	return n.finish(session, turnID, messageStreamStateCompleted)
 }
 
 func (n *acpTurnNormalizer) FinishCompleted(session Session, turnID string) []activityshared.Event {
-	events := n.Finish(session, turnID, messageStreamStateCompleted)
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
+		return nil
+	}
+	n.terminal = true
+	events := n.finish(session, turnID, messageStreamStateCompleted)
 	// A tool call still pending when its own turn reaches a normal terminal
 	// state never received its own item/completed (for example codex silently
 	// declining a spawnAgent call for a schema conflict, with no further
@@ -278,10 +341,20 @@ func (n *acpTurnNormalizer) FinishCompleted(session Session, turnID string) []ac
 }
 
 func (n *acpTurnNormalizer) FinishFailed(session Session, turnID string) []activityshared.Event {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	return n.finishTerminal(session, turnID, messageStreamStateFailed, messageStreamStateFailed, "turn_failed")
 }
 
 func (n *acpTurnNormalizer) FinishInterrupted(session Session, turnID string, reason string) []activityshared.Event {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	return n.finishTerminal(session, turnID, messageStreamStateFailed, SessionStatusCanceled, reason)
 }
 
@@ -293,16 +366,21 @@ func (n *acpTurnNormalizer) ToolCallEvents(session Session, turnID string, updat
 		}
 		return []activityshared.Event{event}, true
 	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
+		return nil, false
+	}
 	eventID := n.toolItemID(update)
 	if eventID == "" {
 		return nil, false
 	}
-	event, ok := acpToolCallEventWithID(session, eventID, turnID, update)
+	event, ok := acpToolCallEventWithIDPolicy(session, eventID, turnID, update, n.allowHostDiagnostics)
 	if !ok {
 		return nil, false
 	}
 	n.trackToolCallEvent(event)
-	events := n.Finish(session, turnID, messageStreamStateCompleted)
+	events := n.finish(session, turnID, messageStreamStateCompleted)
 	events = append(events, event)
 	return events, true
 }
@@ -311,6 +389,15 @@ func (n *acpTurnNormalizer) StandardToolCallEvent(session Session, turnID string
 	if n == nil {
 		return standardACPToolCallEvent(session, turnID, updateType, update)
 	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
+		return activityshared.Event{}, false
+	}
+	return n.standardToolCallEvent(session, turnID, updateType, update)
+}
+
+func (n *acpTurnNormalizer) standardToolCallEvent(session Session, turnID string, updateType string, update map[string]any) (activityshared.Event, bool) {
 	callID := firstNonEmpty(asString(update["toolCallId"]), asString(update["callId"]), asString(update["id"]))
 	eventID := n.toolItemID(update)
 	if eventID == "" {
@@ -336,11 +423,16 @@ func (n *acpTurnNormalizer) StandardToolCallEvents(session Session, turnID strin
 		}
 		return appendTurnFileChangesEvent(session, turnID, []activityshared.Event{event}, event), true
 	}
-	event, ok := n.StandardToolCallEvent(session, turnID, updateType, update)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.terminal {
+		return nil, false
+	}
+	event, ok := n.standardToolCallEvent(session, turnID, updateType, update)
 	if !ok {
 		return nil, false
 	}
-	events := n.Finish(session, turnID, messageStreamStateCompleted)
+	events := n.finish(session, turnID, messageStreamStateCompleted)
 	events = append(events, event)
 	events = appendTurnFileChangesEvent(session, turnID, events, event)
 	return events, true
@@ -474,7 +566,11 @@ func (n *acpTurnNormalizer) finishTerminal(
 	toolStatus string,
 	reason string,
 ) []activityshared.Event {
-	events := n.Finish(session, turnID, streamState)
+	if n.terminal {
+		return nil
+	}
+	n.terminal = true
+	events := n.finish(session, turnID, streamState)
 	events = append(events, n.terminalToolCallEvents(session, turnID, toolStatus, reason)...)
 	events = append(events, n.settlePendingCompactionEvents(session, turnID, appServerCompactionInterruptedTitle)...)
 	return events

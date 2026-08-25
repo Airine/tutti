@@ -17,6 +17,10 @@ import type { IDesktopRichTextAtService } from "@renderer/features/rich-text-at"
 import type { IReporterService } from "@renderer/features/analytics";
 import type { IWorkspaceFileManagerService } from "@renderer/features/workspace-file-manager";
 import type { WorkspaceFileReference } from "@tutti-os/workspace-file-reference/contracts";
+import type {
+  DesktopRuntimeMode,
+  RemoteDesktopCapability
+} from "@shared/contracts/runtime";
 import {
   createReferenceSourceAggregator,
   createStaticReferenceSourceRegistry,
@@ -33,6 +37,7 @@ import {
 } from "../../agent-reference-sources/index.ts";
 import {
   DESKTOP_WORKSPACE_FILE_HOME_LOCATION_ID,
+  DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID,
   getCurrentDesktopWorkspaceFileLocationSections,
   resolveDesktopWorkspaceFileDefaultLocationId
 } from "../../workspace-file-manager/services/desktopWorkspaceFileLocations.ts";
@@ -87,6 +92,8 @@ export interface CreateDesktopAgentGUIWorkbenchHostInputInput {
   reporterService?: Pick<IReporterService, "trackEvents">;
   richTextAtService: IDesktopRichTextAtService;
   runtimeApi: DesktopRuntimeApi;
+  remoteCapabilities?: readonly RemoteDesktopCapability[];
+  runtimeMode: DesktopRuntimeMode;
   workspaceAgentActivityService: IWorkspaceAgentActivityService;
   workspaceFileManagerService?: Pick<
     IWorkspaceFileManagerService,
@@ -105,11 +112,17 @@ export function createDesktopAgentGUIWorkbenchHostInput({
   reporterService,
   richTextAtService,
   runtimeApi,
+  remoteCapabilities = [],
+  runtimeMode,
   workspaceAgentActivityService,
   workspaceFileManagerService,
   workspaceUserProjectService,
   workspaceId
 }: CreateDesktopAgentGUIWorkbenchHostInputInput): DesktopAgentGUIWorkbenchHostInput {
+  const remoteFilesEnabled =
+    runtimeMode === "local" || remoteCapabilities.includes("files");
+  const remoteGitEnabled =
+    runtimeMode === "local" || remoteCapabilities.includes("git");
   const resolvedAgentHostApi =
     agentHostApi ??
     createDesktopAgentHostApi({
@@ -117,6 +130,8 @@ export function createDesktopAgentGUIWorkbenchHostInput({
       tuttidClient,
       platformApi,
       runtimeApi,
+      remoteCapabilities,
+      runtimeMode,
       workspaceAgentActivityService,
       workspaceUserProjectService,
       workspaceId
@@ -140,6 +155,7 @@ export function createDesktopAgentGUIWorkbenchHostInput({
       reporterNow,
       reporterService,
       runtimeApi,
+      runtimeMode,
       warmupOpenclawGateway,
       workspaceAgentActivityService,
       workspaceId,
@@ -164,45 +180,63 @@ export function createDesktopAgentGUIWorkbenchHostInput({
               target
             )
         : undefined,
+      runtimeApi,
+      remoteCapabilities,
+      runtimeMode,
       tuttidClient,
       workspaceId
     });
   const getLocationSections = () =>
     getCurrentDesktopWorkspaceFileLocationSections({
       homeDirectory: platformApi.homeDirectory,
+      runtimeMode,
       workspaceUserProjectService
     });
   // 多源引用聚合:项目快捷入口 + 本地文件 + 应用产物 + 任务产物。
   // 非本地源的 open/preview 复用本地 adapter 同一条 host 链路。
   const referenceSourceAggregator = createReferenceSourceAggregator(
     createStaticReferenceSourceRegistry([
-      ...createWorkspaceFileLocationReferenceSources({
-        adapter: workspaceFileReferenceAdapter,
-        getLocationSections,
-        localLabel: translate("workspace.referenceSources.localSourceLabel"),
-        localOrder: 0,
-        projectLabel: translate(
-          "workspace.referenceSources.projectSourceLabel"
-        ),
-        projectOrder: -1
-      }),
-      createAppArtifactReferenceSource({
-        tuttidClient,
-        adapter: workspaceFileReferenceAdapter,
-        label: translate("workspace.referenceSources.appSourceLabel"),
-        order: 1
-      }),
-      createIssueReferenceSource({
-        tuttidClient,
-        adapter: workspaceFileReferenceAdapter,
-        label: translate("workspace.referenceSources.issueSourceLabel"),
-        order: 2
-      })
+      ...(remoteFilesEnabled
+        ? createWorkspaceFileLocationReferenceSources({
+            adapter: workspaceFileReferenceAdapter,
+            getLocationSections,
+            localLabel: translate(
+              runtimeMode === "remote"
+                ? "workspace.referenceSources.remoteWorkspaceSourceLabel"
+                : "workspace.referenceSources.localSourceLabel"
+            ),
+            localOrder: 0,
+            projectEnabled: runtimeMode === "local",
+            projectLabel: translate(
+              "workspace.referenceSources.projectSourceLabel"
+            ),
+            projectOrder: -1
+          })
+        : []),
+      ...(runtimeMode === "local"
+        ? [
+            createAppArtifactReferenceSource({
+              tuttidClient,
+              adapter: workspaceFileReferenceAdapter,
+              label: translate("workspace.referenceSources.appSourceLabel"),
+              order: 1
+            }),
+            createIssueReferenceSource({
+              tuttidClient,
+              adapter: workspaceFileReferenceAdapter,
+              label: translate("workspace.referenceSources.issueSourceLabel"),
+              order: 2
+            })
+          ]
+        : [])
     ])
   );
   const resolveDroppedFileReferences: NonNullable<
     AgentGUIProps["resolveDroppedFileReferences"]
   > = (files) => {
+    if (runtimeMode === "remote") {
+      return [];
+    }
     const droppedPaths = platformApi.resolveDroppedPaths([...files]);
     return files.flatMap((file, index): WorkspaceFileReference[] => {
       const hostPath = droppedPaths[index]?.trim() ?? "";
@@ -227,13 +261,20 @@ export function createDesktopAgentGUIWorkbenchHostInput({
     agentHostApi: resolvedAgentHostApi,
     contextMentionProviders: richTextAtService
       .getProviders({
-        capabilities: [
-          "file",
-          "workspace-issue",
-          "agent-session",
-          "workspace-app",
-          "agent-target"
-        ],
+        capabilities:
+          runtimeMode === "local"
+            ? [
+                "file",
+                "workspace-issue",
+                "agent-session",
+                "workspace-app",
+                "agent-target"
+              ]
+            : [
+                ...(remoteFilesEnabled ? (["file"] as const) : []),
+                "agent-session",
+                "agent-target"
+              ],
         surface: "composer",
         target: "agent-gui",
         workspaceId
@@ -245,6 +286,9 @@ export function createDesktopAgentGUIWorkbenchHostInput({
     workspaceFileReferenceAdapter,
     resolveDroppedFileReferences,
     onRequestGitBranches: async ({ agentSessionId, workingDirectory }) => {
+      if (!remoteGitEnabled) {
+        return { branches: [], currentBranch: null };
+      }
       const result = agentSessionId
         ? await tuttidClient.listWorkspaceAgentSessionGitBranches(
             workspaceId,
@@ -266,13 +310,27 @@ export function createDesktopAgentGUIWorkbenchHostInput({
       workspaceFileManagerService?.resolveEntryIconUrl(workspaceId, entry) ??
       Promise.resolve(null),
     resolveMentionReferenceTarget,
-    resolveWorkspaceReferenceInitialTarget
+    resolveWorkspaceReferenceInitialTarget: (input) =>
+      resolveWorkspaceReferenceInitialTarget(input, runtimeMode)
   };
 }
 
-const resolveWorkspaceReferenceInitialTarget: NonNullable<
-  AgentGUIProps["resolveWorkspaceReferenceInitialTarget"]
-> = ({ activeConversation, composerSelectedProjectPath, userProjects }) => {
+function resolveWorkspaceReferenceInitialTarget(
+  {
+    activeConversation,
+    composerSelectedProjectPath,
+    userProjects
+  }: Parameters<
+    NonNullable<AgentGUIProps["resolveWorkspaceReferenceInitialTarget"]>
+  >[0],
+  runtimeMode: DesktopRuntimeMode = "local"
+) {
+  if (runtimeMode === "remote") {
+    return {
+      sourceId: WORKSPACE_FILE_SOURCE_ID,
+      params: { locationId: DESKTOP_WORKSPACE_FILE_REMOTE_LOCATION_ID }
+    };
+  }
   const activeConversationProject = findUserProjectByIdentity(
     userProjects,
     activeConversation?.project
@@ -302,7 +360,7 @@ const resolveWorkspaceReferenceInitialTarget: NonNullable<
     sourceId: USER_PROJECT_REFERENCE_SOURCE_ID,
     params
   };
-};
+}
 
 function findUserProjectByIdentity<
   T extends {

@@ -20,6 +20,7 @@ import type {
   AgentProviderStatus,
   WorkspaceAgentProvider
 } from "@tutti-os/client-tuttid-ts";
+import type { AssignmentMergeRequestStatus } from "@tutti-os/sandbox-assignment-contracts";
 import type {
   BrowserNodeActivationInput,
   BrowserNodeEvent,
@@ -60,6 +61,7 @@ import type {
   WorkspaceUserProjectSelectionPreparationInput,
   WorkspaceUserProjectServiceSnapshot
 } from "@tutti-os/workspace-user-project/contracts";
+import type { DesktopBackendConfig } from "./runtime.ts";
 
 export const desktopIpcChannels = {
   computerUse: {
@@ -145,7 +147,11 @@ export const desktopIpcChannels = {
   runtime: {
     getBackendConfig: "runtime:getBackendConfig",
     getBusinessEventStreamUrl: "runtime:getBusinessEventStreamUrl",
+    openRemotePreview: "runtime:openRemotePreview",
+    ensureRemoteMergeRequest: "runtime:ensureRemoteMergeRequest",
+    getRemoteMergeRequestStatus: "runtime:getRemoteMergeRequestStatus",
     listWorkspaceAgentProbes: "runtime:listWorkspaceAgentProbes",
+    reportAgentEnvironmentIssue: "runtime:reportAgentEnvironmentIssue",
     logRendererDiagnostic: "runtime:logRendererDiagnostic",
     getTerminalStreamUrl: "runtime:getTerminalStreamUrl",
     logTerminalDiagnostic: "runtime:logTerminalDiagnostic"
@@ -473,11 +479,6 @@ export interface DesktopWorkspaceAppOpenFileResolvedPayload {
   workspaceId: string;
 }
 
-export interface DesktopBackendConfig {
-  accessToken: string;
-  baseUrl: string;
-}
-
 export interface DesktopCustomWallpaperImage {
   bytes: Uint8Array;
   height: number;
@@ -520,6 +521,36 @@ export interface DesktopTerminalStreamUrlRequest {
   workspaceId: string;
 }
 
+export interface DesktopRemotePreviewUrlRequest {
+  assignmentId: string;
+  path?: string;
+  port: number;
+}
+
+export interface DesktopRemoteMergeRequestStatusRequest {
+  assignmentId: string;
+}
+
+export interface DesktopRemoteMergeRequestEnsureRequest {
+  assignmentId: string;
+}
+
+export type DesktopRemoteMergeRequestLifecycleStatus =
+  AssignmentMergeRequestStatus;
+
+export interface DesktopRemoteMergeRequestStatus {
+  assignmentId: string;
+  auditRecordId?: string | null;
+  mergeRequestId?: string | null;
+  sourceBranch: string | null;
+  sourceRevision?: string | null;
+  status: DesktopRemoteMergeRequestLifecycleStatus;
+  targetBranch: string | null;
+  title: string | null;
+  updatedAt: string | null;
+  url: string | null;
+}
+
 export const desktopRuntimeLogLevels = [
   "debug",
   "info",
@@ -549,6 +580,35 @@ export interface DesktopRendererDiagnosticPayload {
   level?: DesktopRuntimeLogLevel;
   source: string;
   workspaceId?: string | null;
+}
+
+/**
+ * Consent-gated agent environment diagnostics sent by an Enterprise Remote
+ * client. This explicit contract excludes account email, prompts, responses,
+ * tokens, and raw renderer logs.
+ */
+export interface DesktopAgentEnvironmentIssueReport {
+  adapterInstalled: boolean;
+  adapterRequiredVersion: string;
+  adapterTarget: string;
+  adapterVersion: string;
+  accountPresent: boolean;
+  apiEndpoint: string;
+  authenticated: boolean;
+  availabilityStatus: string;
+  cliInstalled: boolean;
+  cliPath: string;
+  cliVersion: string;
+  consentGiven: true;
+  networkApiStatus: string;
+  networkProxyConfigured: boolean | null;
+  networkProxyReachable: boolean | null;
+  networkRegistryReachable: boolean | null;
+  provider: string;
+  proxyUrl: string;
+  reasonCode: string;
+  registryEndpoint: string;
+  clientTimestamp: number;
 }
 
 export interface DesktopApiErrorDetails {
@@ -684,6 +744,13 @@ export interface AppUpdateState {
 }
 
 export { isDesktopLocale, type DesktopLocale };
+export type {
+  DesktopBackendConfig,
+  DesktopRuntimeMode,
+  LocalBackendConfig,
+  RemoteBackendConfig,
+  RemoteDesktopCapability
+} from "./runtime.ts";
 export {
   isDesktopThemeSource,
   type DesktopThemeSource,
@@ -843,7 +910,15 @@ export interface DesktopInvokePayloadByChannel {
   [desktopIpcChannels.runtime.getBackendConfig]: undefined;
   [desktopIpcChannels.runtime.getBusinessEventStreamUrl]: undefined;
   [desktopIpcChannels.runtime
+    .openRemotePreview]: DesktopRemotePreviewUrlRequest;
+  [desktopIpcChannels.runtime
+    .ensureRemoteMergeRequest]: DesktopRemoteMergeRequestEnsureRequest;
+  [desktopIpcChannels.runtime
+    .getRemoteMergeRequestStatus]: DesktopRemoteMergeRequestStatusRequest;
+  [desktopIpcChannels.runtime
     .listWorkspaceAgentProbes]: AgentProviderProbeListInput;
+  [desktopIpcChannels.runtime
+    .reportAgentEnvironmentIssue]: DesktopAgentEnvironmentIssueReport;
   [desktopIpcChannels.runtime
     .getTerminalStreamUrl]: DesktopTerminalStreamUrlRequest;
   [desktopIpcChannels.runtime
@@ -980,8 +1055,14 @@ export interface DesktopInvokeResultByChannel {
   [desktopIpcChannels.developer.openLogFile]: void;
   [desktopIpcChannels.runtime.getBackendConfig]: DesktopBackendConfig;
   [desktopIpcChannels.runtime.getBusinessEventStreamUrl]: string;
+  [desktopIpcChannels.runtime.openRemotePreview]: void;
+  [desktopIpcChannels.runtime
+    .ensureRemoteMergeRequest]: DesktopRemoteMergeRequestStatus;
+  [desktopIpcChannels.runtime
+    .getRemoteMergeRequestStatus]: DesktopRemoteMergeRequestStatus;
   [desktopIpcChannels.runtime
     .listWorkspaceAgentProbes]: AgentProviderProbeListResult;
+  [desktopIpcChannels.runtime.reportAgentEnvironmentIssue]: void;
   [desktopIpcChannels.runtime.getTerminalStreamUrl]: string;
   [desktopIpcChannels.runtime.logRendererDiagnostic]: void;
   [desktopIpcChannels.runtime.logTerminalDiagnostic]: void;

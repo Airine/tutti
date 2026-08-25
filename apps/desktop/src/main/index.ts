@@ -5,6 +5,7 @@ import {
   ICON_WORKER_ROLE_ENV
 } from "./host/iconWorker/iconWorkerProtocol.ts";
 import { recordStartupFailureEvent } from "./startupFailureAnalytics.ts";
+import { registerWorkspaceFileIconProtocolScheme } from "./host/workspaceFileIconProtocol.ts";
 
 if (process.env[ICON_WORKER_ROLE_ENV] === ICON_WORKER_ROLE) {
   // Disposable child process that owns crash-prone native icon generation.
@@ -16,6 +17,7 @@ if (process.env[ICON_WORKER_ROLE_ENV] === ICON_WORKER_ROLE) {
     }
   );
 } else {
+  registerWorkspaceFileIconProtocolScheme();
   void bootstrapDesktopApp().catch(async (error) => {
     await recordStartupFailureEvent({
       error,

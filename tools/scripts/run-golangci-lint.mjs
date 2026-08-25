@@ -11,13 +11,16 @@ const sharedConfigPath = join(
   ".golangci.yml"
 );
 const goModuleRoots = [
+  join(workspaceRoot, "packages", "agent", "daemon"),
   join(workspaceRoot, "packages", "appcli", "core"),
+  join(workspaceRoot, "packages", "execution", "backend"),
   join(workspaceRoot, "packages", "workbench", "service"),
   join(workspaceRoot, "packages", "workspace", "files"),
   join(workspaceRoot, "services", "tuttid")
 ];
 const args = [
   "run",
+  "--allow-parallel-runners",
   "--config",
   sharedConfigPath,
   "./...",

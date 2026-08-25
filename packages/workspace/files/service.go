@@ -230,9 +230,23 @@ func (s Service) PreflightUploadFiles(ctx context.Context, workspaceID string, i
 }
 
 func (s Service) Search(ctx context.Context, workspaceID string, input SearchInput) (SearchResult, error) {
-	root, err := s.resolveRootForPaths(ctx, workspaceID, input.Within)
+	defaultRoot, err := s.resolve(ctx, workspaceID)
 	if err != nil {
 		return SearchResult{}, err
+	}
+	root, err := s.resolveRootForPathsFromDefault(ctx, workspaceID, defaultRoot, input.Within)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	if strings.TrimSpace(input.Within) != "" {
+		within, normalizeErr := NormalizeLogicalPathWithinRoot(
+			pathValueForRoot(input.Within, defaultRoot, root),
+			root.LogicalRoot,
+		)
+		if normalizeErr != nil {
+			return SearchResult{}, normalizeErr
+		}
+		input.Within = within.String()
 	}
 	input.Query = strings.TrimSpace(input.Query)
 	input.Limit = NormalizeSearchLimit(input.Limit)
@@ -297,23 +311,22 @@ func (s Service) ListRecent(ctx context.Context, workspaceID string, input Recen
 }
 
 func (s Service) resolvePath(ctx context.Context, workspaceID string, value string) (WorkspaceRoot, LogicalPath, error) {
-	root, err := s.resolveRootForPaths(ctx, workspaceID, value)
+	defaultRoot, err := s.resolve(ctx, workspaceID)
 	if err != nil {
 		return WorkspaceRoot{}, "", err
 	}
-	logicalPath, err := NormalizeLogicalPathWithinRoot(value, root.LogicalRoot)
+	root, err := s.resolveRootForPathsFromDefault(ctx, workspaceID, defaultRoot, value)
+	if err != nil {
+		return WorkspaceRoot{}, "", err
+	}
+	logicalPath, err := NormalizeLogicalPathWithinRoot(
+		pathValueForRoot(value, defaultRoot, root),
+		root.LogicalRoot,
+	)
 	if err != nil {
 		return WorkspaceRoot{}, "", err
 	}
 	return root, logicalPath, nil
-}
-
-func (s Service) resolveRootForPaths(ctx context.Context, workspaceID string, values ...string) (WorkspaceRoot, error) {
-	root, err := s.resolve(ctx, workspaceID)
-	if err != nil {
-		return WorkspaceRoot{}, err
-	}
-	return s.resolveRootForPathsFromDefault(ctx, workspaceID, root, values...)
 }
 
 func (s Service) resolveRootForPathsFromDefault(ctx context.Context, workspaceID string, root WorkspaceRoot, values ...string) (WorkspaceRoot, error) {

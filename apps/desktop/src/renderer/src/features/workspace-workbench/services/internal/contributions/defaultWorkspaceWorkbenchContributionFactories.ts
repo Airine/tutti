@@ -4,7 +4,10 @@ import { appCenterWorkbenchContributionFactory } from "./appCenterWorkbenchContr
 import { browserWorkbenchContributionFactory } from "./browserWorkbenchContributionFactory.ts";
 import { filePreviewWorkbenchContributionFactory } from "./filePreviewWorkbenchContributionFactory.ts";
 import { filesWorkbenchContributionFactory } from "./filesWorkbenchContributionFactory.ts";
+import { gitDiffWorkbenchContributionFactory } from "./gitDiffWorkbenchContributionFactory.ts";
 import { issueManagerWorkbenchContributionFactory } from "./issueManagerWorkbenchContributionFactory.ts";
+import { mergeRequestWorkbenchContributionFactory } from "./mergeRequestWorkbenchContributionFactory.ts";
+import { remotePreviewWorkbenchContributionFactory } from "./remotePreviewWorkbenchContributionFactory.ts";
 import { terminalWorkbenchContributionFactory } from "./terminalWorkbenchContributionFactory.ts";
 
 export const defaultWorkspaceWorkbenchContributionFactories: readonly DesktopWorkbenchContributionFactory[] =
@@ -13,7 +16,10 @@ export const defaultWorkspaceWorkbenchContributionFactories: readonly DesktopWor
     filePreviewWorkbenchContributionFactory,
     appCenterWorkbenchContributionFactory,
     browserWorkbenchContributionFactory,
+    remotePreviewWorkbenchContributionFactory,
     agentGuiWorkbenchContributionFactory,
+    gitDiffWorkbenchContributionFactory,
+    mergeRequestWorkbenchContributionFactory,
     issueManagerWorkbenchContributionFactory,
     terminalWorkbenchContributionFactory
   ];

@@ -32,6 +32,7 @@ type AgentSessionService interface {
 	ReadAttachment(context.Context, string, string, string) (agentservice.PromptAttachment, error)
 	ListGitBranches(context.Context, string, string) (agentservice.GitBranches, error)
 	ListGitBranchesForPath(context.Context, string, string) (agentservice.GitBranches, error)
+	ReadWorkspaceGitDiff(context.Context, string) (agentservice.GitDiffResult, error)
 	ResolveGitPatchSupportForPath(context.Context, string, string) (agentservice.GitPatchSupport, error)
 	ApplyGitPatchForPath(context.Context, string, agentservice.ApplyGitPatchInput) (agentservice.ApplyGitPatchResult, error)
 	Clear(context.Context, string) (agentservice.ClearSessionsResult, error)
@@ -332,6 +333,9 @@ func (api DaemonAPI) ListWorkspaceGitBranches(ctx context.Context, request tutti
 		return tuttigenerated.ListWorkspaceGitBranches503JSONResponse{
 			ServiceUnavailableErrorJSONResponse: agentSessionServiceUnavailableError(),
 		}, nil
+	}
+	if !validWorkspaceGitCWDContract(request.Params.WorkingDirectory) {
+		return writeListWorkspaceGitBranchesError(agentservice.ErrInvalidArgument), nil
 	}
 	branches, err := api.AgentSessionService.ListGitBranchesForPath(ctx, string(request.WorkspaceID), request.Params.WorkingDirectory)
 	if err != nil {

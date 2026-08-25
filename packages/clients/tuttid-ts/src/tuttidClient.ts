@@ -20,6 +20,7 @@ import {
   createWorkspaceFileDirectory,
   createWorkspaceTerminal,
   countWorkspaceAgentSessionSection,
+  deleteManagedModelProvider,
   deleteUserProject,
   deleteWorkspaceAgentSession,
   deleteWorkspaceAgentSessionSection,
@@ -48,6 +49,8 @@ import {
   getWorkspaceWorkbench,
   importWorkspaceExternalAgentSessions,
   listCliCapabilities,
+  listManagedModelProviderModels,
+  listManagedModelProviders,
   listWorkspaceAppMentionCandidates,
   listWorkspaceAgentGeneratedFiles,
   listWorkspaceAgentPinnedSessionPage,
@@ -72,10 +75,12 @@ import {
   openWorkspace,
   preflightUploadWorkspaceFiles,
   putDesktopPreferences,
+  putManagedModelProvider,
   putWorkspaceWorkbench,
   checkWorkspaceTerminalCloseGuard,
   readWorkspaceFilePreview,
   readWorkspaceAgentSessionAttachment,
+  readWorkspaceGitDiff,
   listWorkspaceAgentSessionGitBranches,
   listWorkspaceGitBranches,
   resolveWorkspaceGitPatchSupport,
@@ -89,6 +94,7 @@ import {
   startAccountLogin,
   submitWorkspaceAgentInteractive,
   terminateWorkspaceTerminal,
+  testManagedModelProvider,
   trackEvents,
   updateWorkspaceAgentSessionPin,
   updateWorkspaceAgentSessionSettings,
@@ -577,6 +583,56 @@ export function createTuttidClient(
       return unwrapData(response, "Workspace workbench request failed.")
         .snapshot;
     },
+    async listManagedModelProviders(workspaceID) {
+      const response = await listManagedModelProviders({
+        client,
+        path: { workspaceID }
+      });
+      return unwrapData(
+        response,
+        "List managed model providers request failed."
+      );
+    },
+    async listManagedModelProviderModels(workspaceID, providerID, request) {
+      const response = await listManagedModelProviderModels({
+        client,
+        ...(request ? { body: request } : {}),
+        path: { providerID, workspaceID }
+      });
+      const data = unwrapData(
+        response,
+        "List managed model provider models request failed."
+      );
+      return { ...data, models: data.models ?? [] };
+    },
+    async putManagedModelProvider(workspaceID, providerID, request) {
+      const response = await putManagedModelProvider({
+        client,
+        body: request,
+        path: { providerID, workspaceID }
+      });
+      return unwrapData(response, "Put managed model provider request failed.");
+    },
+    async deleteManagedModelProvider(workspaceID, providerID) {
+      const response = await deleteManagedModelProvider({
+        client,
+        path: { providerID, workspaceID }
+      });
+      return unwrapData(
+        response,
+        "Delete managed model provider request failed."
+      );
+    },
+    async testManagedModelProvider(workspaceID, providerID) {
+      const response = await testManagedModelProvider({
+        client,
+        path: { providerID, workspaceID }
+      });
+      return unwrapData(
+        response,
+        "Test managed model provider request failed."
+      );
+    },
     async listWorkspaceIssues(workspaceID, request) {
       const response = await listWorkspaceIssues({
         client,
@@ -957,6 +1013,14 @@ export function createTuttidClient(
         query: { workingDirectory }
       });
       return unwrapData(response, "List workspace git branches failed.");
+    },
+    async readWorkspaceGitDiff(workspaceID) {
+      const response = await readWorkspaceGitDiff({
+        cache: "no-store",
+        client,
+        path: { workspaceID }
+      });
+      return unwrapData(response, "Read workspace git diff failed.");
     },
     async resolveWorkspaceGitPatchSupport(workspaceID, cwd) {
       const response = await resolveWorkspaceGitPatchSupport({

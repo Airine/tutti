@@ -364,6 +364,7 @@ func RegisterRoutes(mux *http.ServeMux, routes Routes) {
 		case http.MethodDelete:
 			wrapper.ClearWorkspaceAgentSessions(w, r)
 		case http.MethodPost:
+			limitAgentPromptRequestBody(w, r)
 			wrapper.CreateWorkspaceAgentSession(w, r)
 		default:
 			tuttitypes.WriteMethodNotAllowed(w)
@@ -477,6 +478,7 @@ func RegisterRoutes(mux *http.ServeMux, routes Routes) {
 			tuttitypes.WriteMethodNotAllowed(w)
 			return
 		}
+		limitAgentPromptRequestBody(w, r)
 		wrapper.SendWorkspaceAgentSessionInput(w, r)
 	})
 
@@ -536,6 +538,14 @@ func RegisterRoutes(mux *http.ServeMux, routes Routes) {
 		wrapper.ListWorkspaceGitBranches(w, r)
 	})
 
+	mux.HandleFunc("/v1/workspaces/{workspaceID}/git-diff", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			tuttitypes.WriteMethodNotAllowed(w)
+			return
+		}
+		wrapper.ReadWorkspaceGitDiff(w, r)
+	})
+
 	mux.HandleFunc("/v1/workspaces/{workspaceID}/git-patch-support", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			tuttitypes.WriteMethodNotAllowed(w)
@@ -549,6 +559,7 @@ func RegisterRoutes(mux *http.ServeMux, routes Routes) {
 			tuttitypes.WriteMethodNotAllowed(w)
 			return
 		}
+		limitWorkspaceGitPatchRequestBody(w, r)
 		wrapper.ApplyWorkspaceGitPatch(w, r)
 	})
 

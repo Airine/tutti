@@ -325,6 +325,9 @@ type ServerInterface interface {
 	// List git branches for a workspace working directory
 	// (GET /v1/workspaces/{workspaceID}/git-branches)
 	ListWorkspaceGitBranches(w http.ResponseWriter, r *http.Request, workspaceID WorkspaceID, params ListWorkspaceGitBranchesParams)
+	// Read bounded staged and unstaged changes from the trusted workspace repository root
+	// (GET /v1/workspaces/{workspaceID}/git-diff)
+	ReadWorkspaceGitDiff(w http.ResponseWriter, r *http.Request, workspaceID WorkspaceID)
 	// Apply or reverse-apply a git patch in a workspace working directory
 	// (POST /v1/workspaces/{workspaceID}/git-patch)
 	ApplyWorkspaceGitPatch(w http.ResponseWriter, r *http.Request, workspaceID WorkspaceID)
@@ -4533,6 +4536,38 @@ func (siw *ServerInterfaceWrapper) ListWorkspaceGitBranches(w http.ResponseWrite
 	handler.ServeHTTP(w, r)
 }
 
+// ReadWorkspaceGitDiff operation middleware
+func (siw *ServerInterfaceWrapper) ReadWorkspaceGitDiff(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceID" -------------
+	var workspaceID WorkspaceID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceID", r.PathValue("workspaceID"), &workspaceID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceID", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, BearerAuthScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReadWorkspaceGitDiff(w, r, workspaceID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ApplyWorkspaceGitPatch operation middleware
 func (siw *ServerInterfaceWrapper) ApplyWorkspaceGitPatch(w http.ResponseWriter, r *http.Request) {
 
@@ -6618,6 +6653,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/workspaces/{workspaceID}/files/upload", wrapper.UploadWorkspaceFiles)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/workspaces/{workspaceID}/files/upload/preflight", wrapper.PreflightUploadWorkspaceFiles)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/workspaces/{workspaceID}/git-branches", wrapper.ListWorkspaceGitBranches)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/workspaces/{workspaceID}/git-diff", wrapper.ReadWorkspaceGitDiff)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/workspaces/{workspaceID}/git-patch", wrapper.ApplyWorkspaceGitPatch)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/workspaces/{workspaceID}/git-patch-support", wrapper.ResolveWorkspaceGitPatchSupport)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/workspaces/{workspaceID}/issue-references/search", wrapper.SearchWorkspaceIssueReferences)
@@ -6664,6 +6700,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 }
 
 type InvalidRequestErrorJSONResponse ApiErrorResponse
+
+type ManagedCredentialsErrorJSONResponse ApiErrorResponse
 
 type MethodNotAllowedErrorJSONResponse ApiErrorResponse
 
@@ -17810,6 +17848,132 @@ func (response ListWorkspaceGitBranches503JSONResponse) VisitListWorkspaceGitBra
 	return err
 }
 
+type ReadWorkspaceGitDiffRequestObject struct {
+	WorkspaceID WorkspaceID `json:"workspaceID"`
+}
+
+type ReadWorkspaceGitDiffResponseObject interface {
+	VisitReadWorkspaceGitDiffResponse(w http.ResponseWriter) error
+}
+
+type ReadWorkspaceGitDiff200ResponseHeaders struct {
+	CacheControl *string
+}
+
+type ReadWorkspaceGitDiff200JSONResponse struct {
+	Body    WorkspaceGitDiffResponse
+	Headers ReadWorkspaceGitDiff200ResponseHeaders
+}
+
+func (response ReadWorkspaceGitDiff200JSONResponse) VisitReadWorkspaceGitDiffResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		w.Header().Set("Cache-Control", fmt.Sprint(*response.Headers.CacheControl))
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadWorkspaceGitDiff400JSONResponse struct {
+	InvalidRequestErrorJSONResponse
+}
+
+func (response ReadWorkspaceGitDiff400JSONResponse) VisitReadWorkspaceGitDiffResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadWorkspaceGitDiff401JSONResponse struct{ UnauthorizedErrorJSONResponse }
+
+func (response ReadWorkspaceGitDiff401JSONResponse) VisitReadWorkspaceGitDiffResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadWorkspaceGitDiff404JSONResponse struct {
+	WorkspaceNotFoundErrorJSONResponse
+}
+
+func (response ReadWorkspaceGitDiff404JSONResponse) VisitReadWorkspaceGitDiffResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadWorkspaceGitDiff405JSONResponse struct {
+	MethodNotAllowedErrorJSONResponse
+}
+
+func (response ReadWorkspaceGitDiff405JSONResponse) VisitReadWorkspaceGitDiffResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(405)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadWorkspaceGitDiff502JSONResponse struct {
+	WorkspaceOperationErrorJSONResponse
+}
+
+func (response ReadWorkspaceGitDiff502JSONResponse) VisitReadWorkspaceGitDiffResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadWorkspaceGitDiff503JSONResponse struct {
+	ServiceUnavailableErrorJSONResponse
+}
+
+func (response ReadWorkspaceGitDiff503JSONResponse) VisitReadWorkspaceGitDiffResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ApplyWorkspaceGitPatchRequestObject struct {
 	WorkspaceID WorkspaceID `json:"workspaceID"`
 	Body        *ApplyWorkspaceGitPatchJSONRequestBody
@@ -23078,6 +23242,9 @@ type StrictServerInterface interface {
 	// List git branches for a workspace working directory
 	// (GET /v1/workspaces/{workspaceID}/git-branches)
 	ListWorkspaceGitBranches(ctx context.Context, request ListWorkspaceGitBranchesRequestObject) (ListWorkspaceGitBranchesResponseObject, error)
+	// Read bounded staged and unstaged changes from the trusted workspace repository root
+	// (GET /v1/workspaces/{workspaceID}/git-diff)
+	ReadWorkspaceGitDiff(ctx context.Context, request ReadWorkspaceGitDiffRequestObject) (ReadWorkspaceGitDiffResponseObject, error)
 	// Apply or reverse-apply a git patch in a workspace working directory
 	// (POST /v1/workspaces/{workspaceID}/git-patch)
 	ApplyWorkspaceGitPatch(ctx context.Context, request ApplyWorkspaceGitPatchRequestObject) (ApplyWorkspaceGitPatchResponseObject, error)
@@ -26309,6 +26476,32 @@ func (sh *strictHandler) ListWorkspaceGitBranches(w http.ResponseWriter, r *http
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListWorkspaceGitBranchesResponseObject); ok {
 		if err := validResponse.VisitListWorkspaceGitBranchesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ReadWorkspaceGitDiff operation middleware
+func (sh *strictHandler) ReadWorkspaceGitDiff(w http.ResponseWriter, r *http.Request, workspaceID WorkspaceID) {
+	var request ReadWorkspaceGitDiffRequestObject
+
+	request.WorkspaceID = workspaceID
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ReadWorkspaceGitDiff(ctx, request.(ReadWorkspaceGitDiffRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ReadWorkspaceGitDiff")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ReadWorkspaceGitDiffResponseObject); ok {
+		if err := validResponse.VisitReadWorkspaceGitDiffResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -152,11 +152,15 @@ type CodexAppServerAdapter struct {
 	config          appServerAdapterConfig
 	preparer        ProviderLaunchPreparer
 	commandResolver ProviderCommandResolver
-	mu              sync.Mutex
-	sessions        map[string]*codexAppServerSession
-	commandSink     CommandSnapshotSink
-	eventSink       SessionEventSink
-	configSink      ConfigOptionsUpdateSink
+	// hostRuntimeDiscoveryDisabled is set by resolver-required controller
+	// composition. It prevents host CLI execution and HOME/provider-config
+	// inspection while preserving Local discovery in ordinary constructors.
+	hostRuntimeDiscoveryDisabled bool
+	mu                           sync.Mutex
+	sessions                     map[string]*codexAppServerSession
+	commandSink                  CommandSnapshotSink
+	eventSink                    SessionEventSink
+	configSink                   ConfigOptionsUpdateSink
 	// lifecycleMu guards lifecycleLocks; the per-session locks serialize
 	// Start/Resume/Close/ReleaseLiveSession per agent session so concurrent
 	// lifecycle calls can never leave two live app-server processes for the
@@ -187,12 +191,17 @@ type codexAppServerSessionLock struct {
 }
 
 type codexAppServerSession struct {
-	client                 *codexAppServerClient
-	threadID               string
-	serverInfo             map[string]any
-	account                map[string]any
-	rateLimits             map[string]any
-	goal                   map[string]any
+	client     *codexAppServerClient
+	threadID   string
+	serverInfo map[string]any
+	account    map[string]any
+	rateLimits map[string]any
+	goal       map[string]any
+	// goalRevision advances whenever a local goal projection is applied or
+	// cleared. Startup restoration captures it before thread/goal/get and only
+	// applies the fetched snapshot if no newer notification or control response
+	// changed the projection while that background RPC was in flight.
+	goalRevision           uint64
 	startupModelsReady     bool
 	startupRateLimitsReady bool
 	// lifecycleSeq numbers the adapter's TurnLifecycle snapshots (ADR 0008):
@@ -274,6 +283,13 @@ type codexAppServerActiveTurn struct {
 	// settleFinalized records that finalizeSettledTurn produced the terminal
 	// events; the blocking shell logs a shadow miss if it ever has to.
 	settleFinalized atomic.Bool
+	// goalContinuationNudgeScheduled makes the settle path and the blocking
+	// goal RPC shell one idempotent continuation owner. The app-server may
+	// deliver a goal turn's terminal notification before the goal/set response
+	// goroutine has projected result.goal into the session; in that ordering
+	// the settle path cannot schedule yet, so the shell retries after applying
+	// the response without risking two nudges for the same turn.
+	goalContinuationNudgeScheduled atomic.Bool
 
 	cancelRequested     bool
 	cancelInterruptSent bool
@@ -304,6 +320,14 @@ func NewCodexAppServerAdapterWithHostMetadataAndCommandResolver(
 // client identity, and auth messaging.
 func NewTuttiAgentAppServerAdapterWithHostMetadata(transport ProcessTransport, host HostMetadata) *CodexAppServerAdapter {
 	return newAppServerAdapter(transport, host, tuttiAgentAppServerAdapterConfig(), nil)
+}
+
+func newTuttiAgentAppServerAdapterWithHostMetadataAndCommandResolver(
+	transport ProcessTransport,
+	host HostMetadata,
+	commandResolver ProviderCommandResolver,
+) *CodexAppServerAdapter {
+	return newAppServerAdapter(transport, host, tuttiAgentAppServerAdapterConfig(), commandResolver)
 }
 
 func newAppServerAdapter(
@@ -364,7 +388,11 @@ func (a *CodexAppServerAdapter) resolveCLIVersion(env []string) string {
 // name comes from the adapter config: the official Codex originator for the
 // codex provider, the Tutti identity for tutti-agent.
 func (a *CodexAppServerAdapter) clientInfoParams(env []string) map[string]any {
-	return clientInfoParamsForVersion(a.host, a.config.clientInfoName, a.resolveCLIVersion(env))
+	version := ""
+	if !a.hostRuntimeDiscoveryDisabled {
+		version = a.resolveCLIVersion(env)
+	}
+	return clientInfoParamsForVersion(a.host, a.config.clientInfoName, version)
 }
 
 // codexClientInfoParamsForVersion composes the official Codex clientInfo for a
@@ -388,8 +416,12 @@ func (a *CodexAppServerAdapter) Provider() string {
 	return a.config.provider
 }
 
-func (*CodexAppServerAdapter) sessionCWD(session Session) string {
-	return projectCodexWorkspaceCWD(strings.TrimSpace(session.CWD), session.RoomID)
+func (a *CodexAppServerAdapter) sessionCWD(session Session) string {
+	cwd := strings.TrimSpace(session.CWD)
+	if _, runnerBacked := a.transport.(RunnerBackedProcessTransport); runnerBacked {
+		return cwd
+	}
+	return projectCodexWorkspaceCWD(cwd, session.RoomID)
 }
 
 func (a *CodexAppServerAdapter) SetCommandSnapshotSink(sink CommandSnapshotSink) {
@@ -426,6 +458,13 @@ func (a *CodexAppServerAdapter) SetProviderLaunchPreparer(preparer ProviderLaunc
 	a.preparer = preparer
 }
 
+func (a *CodexAppServerAdapter) setHostRuntimeDiscoveryAllowed(allowed bool) {
+	if a == nil {
+		return
+	}
+	a.hostRuntimeDiscoveryDisabled = !allowed
+}
+
 func (*CodexAppServerAdapter) ValidatePromptContent(Session, []PromptContentBlock) error {
 	// Codex app-server accepts text, image, and localImage user input items.
 	return nil
@@ -438,7 +477,7 @@ func (a *CodexAppServerAdapter) commandString() string {
 func (a *CodexAppServerAdapter) Start(ctx context.Context, session Session) (events []activityshared.Event, err error) {
 	unlockLifecycle := a.lockSessionLifecycle(session.AgentSessionID)
 	defer unlockLifecycle()
-	trace := newCodexAppServerStartupTrace(session)
+	trace := newCodexAppServerStartupTrace(session, !a.hostRuntimeDiscoveryDisabled)
 	defer func() {
 		trace.Finish(err)
 	}()
@@ -600,7 +639,7 @@ func (a *CodexAppServerAdapter) Resume(ctx context.Context, session Session) (er
 	// Start, the old client is kept alive until the replacement has resumed
 	// successfully (storeSession closes it on replace): if the new spawn or
 	// thread/resume fails, the previous session must remain usable.
-	trace := newCodexAppServerStartupTrace(session)
+	trace := newCodexAppServerStartupTrace(session, !a.hostRuntimeDiscoveryDisabled)
 	defer func() {
 		trace.Finish(err)
 	}()
@@ -765,18 +804,13 @@ func (a *CodexAppServerAdapter) startInitializedClient(
 	if a == nil || a.transport == nil {
 		return nil, nil, errors.New("app-server process transport is unavailable")
 	}
-	command := append([]string(nil), a.config.command...)
 	spawnEnv := append(codexACPEnv(session, a.host), session.Env...)
-	if a.commandResolver != nil {
-		resolved, err := a.commandResolver(ctx, a.config.provider)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(resolved.Command) > 0 {
-			command = append([]string(nil), resolved.Command...)
-		}
-		spawnEnv = append(spawnEnv, resolved.Env...)
+	resolved, err := resolveProviderCommand(ctx, a.commandResolver, a.config.provider, a.config.command)
+	if err != nil {
+		return nil, nil, err
 	}
+	command := resolved.Command
+	spawnEnv = append(spawnEnv, resolved.Env...)
 	spec, cleanup, err := prepareProviderLaunch(ctx, a.preparer, session, ProcessSpec{
 		Provider:       a.config.provider,
 		AgentSessionID: session.AgentSessionID,
@@ -1230,13 +1264,39 @@ func (a *CodexAppServerAdapter) refreshStartupMetadataAsync(
 		// The goal lives in codex's thread state; restore it after start or
 		// resume so the banner survives daemon restarts and adopted
 		// continuation turns find the goal status they gate on.
-		if appSession := a.getSession(agentSessionID); appSession != nil && appSession.client != nil {
-			if goal := a.fetchGoal(ctx, appSession.client, appSession.threadID, trace); len(goal) > 0 {
-				a.applyGoalUpdate(agentSessionID, goal)
-				a.emitStartupMetadataRefreshEvent(session, agentSessionID)
-			}
+		if a.restoreSessionGoalIfUnchanged(agentSessionID, func(client *codexAppServerClient, threadID string) map[string]any {
+			return a.fetchGoal(ctx, client, threadID, trace)
+		}) {
+			a.emitStartupMetadataRefreshEvent(session, agentSessionID)
 		}
 	}()
+}
+
+// restoreSessionGoalIfUnchanged restores a persisted goal without allowing a
+// slow startup thread/goal/get response to overwrite a newer goal notification
+// or direct pause/resume/set/clear response. NoHandler RPCs intentionally run
+// concurrently, so response delivery order alone cannot establish freshness.
+func (a *CodexAppServerAdapter) restoreSessionGoalIfUnchanged(
+	agentSessionID string,
+	fetch func(*codexAppServerClient, string) map[string]any,
+) bool {
+	if a == nil || fetch == nil {
+		return false
+	}
+	agentSessionID = strings.TrimSpace(agentSessionID)
+	a.mu.Lock()
+	expectedSession := a.sessions[agentSessionID]
+	if expectedSession == nil || expectedSession.client == nil {
+		a.mu.Unlock()
+		return false
+	}
+	client := expectedSession.client
+	threadID := expectedSession.threadID
+	expectedRevision := expectedSession.goalRevision
+	a.mu.Unlock()
+
+	goal := fetch(client, threadID)
+	return a.applyGoalUpdateIfCurrent(agentSessionID, expectedSession, expectedRevision, goal)
 }
 
 // retryStartupModels re-fetches the codex model/list until it returns a
@@ -1496,7 +1556,7 @@ func (a *CodexAppServerAdapter) finalizeSettledTurn(agentSessionID string, appTu
 	// cannot resume a goal that was legitimately stopped (for example Cancel
 	// pauses the goal before interrupting the turn, so a user-initiated
 	// cancellation settles with the goal already paused).
-	a.scheduleGoalContinuationNudge(session)
+	a.scheduleSettledGoalContinuationNudge(session, appTurn)
 }
 
 // settleTurnExternal settles THIS turn (pointer match) from an external
@@ -1581,7 +1641,7 @@ func (a *CodexAppServerAdapter) execBlocking(
 		return a.steerActiveTurn(ctx, appSession, session, content, providerContent, explicitDisplayPrompt, visibleText, turnID, activeTurnID, emit)
 	}
 
-	normalizer := newACPTurnNormalizer()
+	normalizer := newACPTurnNormalizer(!a.hostRuntimeDiscoveryDisabled)
 	// The emit mutex is held across the sink callback: after `turn/start`
 	// responds, streaming notifications are emitted from the client read
 	// loop while this goroutine waits, so emissions must be serialized.
@@ -1666,7 +1726,12 @@ func (a *CodexAppServerAdapter) execBlocking(
 	// production; the blocking shell below only waits and returns.
 	a.markTurnSettleEmits(appTurn)
 
-	trace := newCodexAppServerTurnTrace(session, turnID, execMetadataFromContext(ctx))
+	trace := newCodexAppServerTurnTrace(
+		session,
+		turnID,
+		execMetadataFromContext(ctx),
+		!a.hostRuntimeDiscoveryDisabled,
+	)
 	turnParams := appServerTurnStartParams(session, appSession.threadID, providerContent, visibleText, appSession.planModeMask, appSession.defaultModeMask, appSession.defaultModel)
 	slog.Info("agent session app-server turn start params",
 		"event", "agent_session.app_server.turn_start.params",
@@ -1719,7 +1784,7 @@ func (a *CodexAppServerAdapter) execBlocking(
 	// arrives with the turn/completed notification.
 	initialTurn := appServerTurnFromResult(result)
 	if providerTurnID := asString(initialTurn["id"]); providerTurnID != "" {
-		if a.setSessionActiveTurnID(session.AgentSessionID, providerTurnID) {
+		if a.bindSessionActiveTurnID(session.AgentSessionID, appTurn, providerTurnID) {
 			a.interruptActiveTurnAsync(appSession, session, appTurn, providerTurnID, "queued cancel")
 		}
 	}
@@ -2050,7 +2115,7 @@ func (a *CodexAppServerAdapter) execSlashCommand(
 		}, a.appServerMessageHandler(appSession, session, turnID, normalizer, emitEvents, emitCommands))
 		if err != nil {
 			emitTerminal(append(
-				normalizer.settlePendingCompactionEvents(session, turnID, appServerCompactionInterruptedTitle),
+				normalizer.FinishFailed(session, turnID),
 				newTurnActivityEvent(session, EventTurnFailed, turnID, SessionStatusFailed, "", "", acpFailureMetadata(err)),
 			))
 			return true, nil
@@ -2122,7 +2187,7 @@ func (a *CodexAppServerAdapter) execSlashCommand(
 			// so goal progress never depends on this Exec staying alive.
 			initialTurn := appServerTurnFromResult(result)
 			if providerTurnID := asString(initialTurn["id"]); providerTurnID != "" {
-				if a.setSessionActiveTurnID(session.AgentSessionID, providerTurnID) {
+				if a.bindSessionActiveTurnID(session.AgentSessionID, appTurn, providerTurnID) {
 					a.interruptActiveTurnAsync(appSession, session, appTurn, providerTurnID, "queued cancel")
 				}
 			}
@@ -2133,6 +2198,12 @@ func (a *CodexAppServerAdapter) execSlashCommand(
 			}
 			a.endActiveTurn(session.AgentSessionID, appTurn)
 			if appTurn.settleFinalized.Load() {
+				// A fast notification loop can settle the turn before this
+				// goroutine applies result.goal above. In that ordering the
+				// settle path saw no active goal and could not schedule a nudge;
+				// retry now that the goal projection is available. The per-turn
+				// guard keeps this idempotent when the settle path already won.
+				a.scheduleSettledGoalContinuationNudge(session, appTurn)
 				return true, nil
 			}
 			slog.Warn(
@@ -2153,12 +2224,12 @@ func (a *CodexAppServerAdapter) execSlashCommand(
 					terminalEvents = append(terminalEvents, newTurnActivityEvent(session, EventTurnFailed, turnID, SessionStatusFailed, "", "", acpFailureMetadata(finishErr)))
 					emitTerminal(terminalEvents)
 				}
-				a.scheduleGoalContinuationNudge(session)
+				a.scheduleSettledGoalContinuationNudge(session, appTurn)
 				return true, nil
 			}
 			normalizer.ApplyAssistantFinalText(appServerTurnFinalAssistantText(finalTurn))
 			emitTerminal(appServerTurnTerminalEvents(session, turnID, finalTurn, normalizer))
-			a.scheduleGoalContinuationNudge(session)
+			a.scheduleSettledGoalContinuationNudge(session, appTurn)
 			return true, nil
 		}
 		terminalEvents := []activityshared.Event{}
@@ -2219,7 +2290,7 @@ func (a *CodexAppServerAdapter) adoptServerInitiatedTurn(session Session, provid
 		return
 	}
 	turnID := newID()
-	normalizer := newACPTurnNormalizer()
+	normalizer := newACPTurnNormalizer(!a.hostRuntimeDiscoveryDisabled)
 	var eventsMu sync.Mutex
 	turnClosed := false
 	emitEvents := func(next []activityshared.Event) {
@@ -2259,7 +2330,7 @@ func (a *CodexAppServerAdapter) adoptServerInitiatedTurn(session Session, provid
 		// A registered turn won the race; leave tracking to it.
 		return
 	}
-	a.setSessionActiveTurnID(session.AgentSessionID, providerTurnID)
+	a.bindSessionActiveTurnID(session.AgentSessionID, appTurn, providerTurnID)
 	// The adopted id comes from the turn/started notification itself.
 	a.confirmSessionActiveTurnStarted(session.AgentSessionID, providerTurnID)
 	slog.Info("agent session app-server goal turn adopted",
@@ -2281,6 +2352,24 @@ func (a *CodexAppServerAdapter) adoptServerInitiatedTurn(session Session, provid
 // the grace window. It is a safety net: the primary continuation driver is
 // codex itself (whose turns are adopted on turn/started).
 func (a *CodexAppServerAdapter) scheduleGoalContinuationNudge(session Session) {
+	a.scheduleGoalContinuationNudgeForTurn(session, nil)
+}
+
+// scheduleSettledGoalContinuationNudge coalesces the notification-owned and
+// blocking-shell scheduling paths for one settled turn. The shell must retry
+// after applying a goal/set response because the read loop can process that
+// turn's terminal before the response waiter runs and projects result.goal.
+func (a *CodexAppServerAdapter) scheduleSettledGoalContinuationNudge(
+	session Session,
+	appTurn *codexAppServerActiveTurn,
+) {
+	a.scheduleGoalContinuationNudgeForTurn(session, appTurn)
+}
+
+func (a *CodexAppServerAdapter) scheduleGoalContinuationNudgeForTurn(
+	session Session,
+	appTurn *codexAppServerActiveTurn,
+) {
 	agentSessionID := session.AgentSessionID
 	appSession := a.getSession(agentSessionID)
 	if appSession == nil || appSession.client == nil {
@@ -2289,6 +2378,9 @@ func (a *CodexAppServerAdapter) scheduleGoalContinuationNudge(session Session) {
 	client := appSession.client
 	threadID := appSession.threadID
 	if strings.TrimSpace(asString(a.sessionGoal(agentSessionID)["status"])) != "active" {
+		return
+	}
+	if appTurn != nil && !appTurn.goalContinuationNudgeScheduled.CompareAndSwap(false, true) {
 		return
 	}
 	grace := a.goalContinuationGraceWindow
@@ -2897,7 +2989,7 @@ func (a *CodexAppServerAdapter) SessionState(session Session) SessionStateSnapsh
 	if len(state.configOptionDescriptors) > 0 {
 		snapshot.RuntimeContext["configOptions"] = state.configOptionDescriptors
 	}
-	if providerConfig := providerRuntimeConfig(session, session.Provider); len(providerConfig) > 0 {
+	if providerConfig := providerRuntimeConfig(session, session.Provider, !a.hostRuntimeDiscoveryDisabled); len(providerConfig) > 0 {
 		snapshot.RuntimeContext["providerConfig"] = providerConfig
 	}
 	if usage := acpUsageRuntimeContext(state.usage); len(usage) > 0 {
@@ -3216,21 +3308,47 @@ func (a *CodexAppServerAdapter) setSessionActiveTurnID(agentSessionID string, tu
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	appSession := a.sessions[strings.TrimSpace(agentSessionID)]
-	if appSession != nil {
-		appSession.activeTurnID = strings.TrimSpace(turnID)
-		// The binding starts unconfirmed; a matching turn/started notification
-		// confirms it via confirmSessionActiveTurnStarted.
-		appSession.activeTurnStartConfirmed = false
-		if appSession.activeTurnID != "" {
-			appSession.lastTurnID = appSession.activeTurnID
-		}
-		if appSession.activeTurn != nil &&
-			appSession.activeTurnID != "" &&
-			appSession.activeTurn.cancelRequested &&
-			!appSession.activeTurn.cancelInterruptSent {
-			appSession.activeTurn.cancelInterruptSent = true
-			return true
-		}
+	return setSessionActiveTurnIDLocked(appSession, turnID)
+}
+
+// bindSessionActiveTurnID binds an RPC/notification turn id only while the
+// exact local turn still owns the session and has not reached a terminal
+// phase. A fast app-server may stream turn/completed before the turn/start
+// response waiter runs; that late response must not resurrect activeTurnID.
+func (a *CodexAppServerAdapter) bindSessionActiveTurnID(
+	agentSessionID string,
+	turn *codexAppServerActiveTurn,
+	turnID string,
+) bool {
+	if a == nil || turn == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	appSession := a.sessions[strings.TrimSpace(agentSessionID)]
+	if appSession == nil || appSession.activeTurn != turn || turn.phase.terminal() {
+		return false
+	}
+	return setSessionActiveTurnIDLocked(appSession, turnID)
+}
+
+func setSessionActiveTurnIDLocked(appSession *codexAppServerSession, turnID string) bool {
+	if appSession == nil {
+		return false
+	}
+	appSession.activeTurnID = strings.TrimSpace(turnID)
+	// The binding starts unconfirmed; a matching turn/started notification
+	// confirms it via confirmSessionActiveTurnStarted.
+	appSession.activeTurnStartConfirmed = false
+	if appSession.activeTurnID != "" {
+		appSession.lastTurnID = appSession.activeTurnID
+	}
+	if appSession.activeTurn != nil &&
+		appSession.activeTurnID != "" &&
+		appSession.activeTurn.cancelRequested &&
+		!appSession.activeTurn.cancelInterruptSent {
+		appSession.activeTurn.cancelInterruptSent = true
+		return true
 	}
 	return false
 }

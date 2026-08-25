@@ -4,6 +4,7 @@ import type {
   TuttidEventStreamClient
 } from "@tutti-os/client-tuttid-ts";
 import type { DesktopHostFilesApi, DesktopRuntimeApi } from "@preload/types";
+import type { DesktopRuntimeMode } from "@shared/contracts/runtime";
 import type { IReporterService } from "../../analytics/services/reporterService.interface.ts";
 import type { IWorkspaceUserProjectService } from "../../workspace-user-project/index.ts";
 import type { NotificationService } from "@tutti-os/ui-notifications";
@@ -31,7 +32,9 @@ export interface WorkspaceAgentServiceRegistrationInput {
   runtimeApi: Pick<
     DesktopRuntimeApi,
     "logRendererDiagnostic" | "logTerminalDiagnostic"
-  >;
+  > &
+    Partial<Pick<DesktopRuntimeApi, "reportAgentEnvironmentIssue">>;
+  runtimeMode: DesktopRuntimeMode;
   resolveAgentIconUrl?: (provider: string) => string;
   isAgentTargetProviderGated?: (provider: string) => boolean;
   terminalCommandRunner: AgentProviderTerminalCommandRunner;
@@ -52,6 +55,10 @@ export function registerWorkspaceAgentServices(
     {
       tuttidClient: input.tuttidClient,
       reporterService: input.reporterService,
+      remoteDiagnosticsReporter:
+        input.runtimeMode === "remote"
+          ? input.runtimeApi.reportAgentEnvironmentIssue
+          : undefined,
       runtimeApi: input.runtimeApi,
       terminalCommandRunner: input.terminalCommandRunner
     },
@@ -62,7 +69,9 @@ export function registerWorkspaceAgentServices(
     agentProviderStatusService
   );
   bindDesktopManagedAgentProviderVisibilityRefresh(agentProviderStatusService);
-  startTuttiAgentInstallBootstrap(agentProviderStatusService);
+  if (input.runtimeMode === "local") {
+    startTuttiAgentInstallBootstrap(agentProviderStatusService);
+  }
   const agentsService = new DesktopAgentsService({
     resolveAgentIconUrl: input.resolveAgentIconUrl,
     isAgentTargetProviderGated: input.isAgentTargetProviderGated,
@@ -82,7 +91,10 @@ export function registerWorkspaceAgentServices(
     new WorkspaceAgentPromptSessionService({
       reporterService: input.reporterService,
       workspaceAgentActivityService,
-      workspaceUserProjectService: input.workspaceUserProjectService
+      workspaceUserProjectService:
+        input.runtimeMode === "local"
+          ? input.workspaceUserProjectService
+          : undefined
     })
   );
   return {

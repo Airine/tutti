@@ -361,6 +361,24 @@ func writeListWorkspaceGitBranchesError(err error) tuttigenerated.ListWorkspaceG
 	}
 }
 
+func writeReadWorkspaceGitDiffError(err error) tuttigenerated.ReadWorkspaceGitDiffResponseObject {
+	protocolErr := apierrors.Classify(err)
+	switch protocolErr.Code {
+	case tuttigenerated.WorkspaceNotFound:
+		return tuttigenerated.ReadWorkspaceGitDiff404JSONResponse{
+			WorkspaceNotFoundErrorJSONResponse: workspaceNotFoundError(protocolErr),
+		}
+	case tuttigenerated.InvalidRequest:
+		return tuttigenerated.ReadWorkspaceGitDiff400JSONResponse{
+			InvalidRequestErrorJSONResponse: invalidRequestError(protocolErr),
+		}
+	default:
+		return tuttigenerated.ReadWorkspaceGitDiff502JSONResponse{
+			WorkspaceOperationErrorJSONResponse: workspaceOperationError(protocolErr),
+		}
+	}
+}
+
 func writeResolveWorkspaceGitPatchSupportError(err error) tuttigenerated.ResolveWorkspaceGitPatchSupportResponseObject {
 	protocolErr := apierrors.Classify(err)
 	switch protocolErr.Code {

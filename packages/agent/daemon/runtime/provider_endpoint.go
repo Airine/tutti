@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-func providerRuntimeConfig(session Session, provider string) map[string]any {
-	baseURL := providerBaseURL(session, provider)
+func providerRuntimeConfig(session Session, provider string, allowHostDiscovery bool) map[string]any {
+	baseURL := providerBaseURL(session, provider, allowHostDiscovery)
 	if baseURL == "" {
 		return nil
 	}
@@ -17,8 +17,11 @@ func providerRuntimeConfig(session Session, provider string) map[string]any {
 	}
 }
 
-func providerBaseURL(session Session, provider string) string {
-	env := append(os.Environ(), session.Env...)
+func providerBaseURL(session Session, provider string, allowHostDiscovery bool) string {
+	env := session.Env
+	if allowHostDiscovery {
+		env = append(os.Environ(), session.Env...)
+	}
 	switch strings.TrimSpace(provider) {
 	case ProviderClaudeCode:
 		if baseURL := firstNonEmptyEnv(env,
@@ -26,6 +29,9 @@ func providerBaseURL(session Session, provider string) string {
 			"ANTHROPIC_API_BASE_URL",
 		); baseURL != "" {
 			return baseURL
+		}
+		if !allowHostDiscovery {
+			return ""
 		}
 		return claudeSettingsBaseURL(session.CWD)
 	case ProviderCodex:
@@ -35,6 +41,9 @@ func providerBaseURL(session Session, provider string) string {
 			"OPENAI_API_BASE",
 		); baseURL != "" {
 			return baseURL
+		}
+		if !allowHostDiscovery {
+			return ""
 		}
 		return codexConfigBaseURL(env)
 	default:

@@ -15,6 +15,7 @@
       "@tutti-os/workspace-user-project",
       "@tutti-os/workspace-app-center",
       "@tutti-os/workspace-external-core",
+      "@tutti-os/sandbox-assignment-contracts",
       "@tutti-os/workspace-terminal",
       "@tutti-os/agent-activity-core",
       "@tutti-os/agent-gui",

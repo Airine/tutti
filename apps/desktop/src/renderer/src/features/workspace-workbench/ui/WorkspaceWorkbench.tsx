@@ -120,6 +120,11 @@ import {
   openWorkspaceWorkbenchAgentConversationShortcut,
   openWorkspaceWorkbenchSameTypeWindowShortcut
 } from "../services/workspaceWorkbenchShortcutActions.ts";
+import {
+  isWorkspaceWorkbenchCapabilityEnabled,
+  isWorkspaceWorkbenchLocalFeatureEnabled
+} from "../services/workspaceWorkbenchRuntimeAccess.ts";
+import { useWorkspaceWorkbenchHostService } from "./useWorkspaceWorkbenchHostService.ts";
 
 const temporaryWorkspaceAppDockRetentionActionPrefix =
   "temporary-workspace-app-dock-retention:";
@@ -141,6 +146,11 @@ export function WorkspaceWorkbench({
   workspaceID
 }: WorkspaceWorkbenchProps) {
   const { service, state } = useWorkspaceCatalogService();
+  const workbenchHostService = useWorkspaceWorkbenchHostService();
+  const agentEnabled = isWorkspaceWorkbenchCapabilityEnabled(
+    workbenchHostService.getRuntimeAccess(),
+    "agent"
+  );
   const { t } = useTranslation();
   const loadWorkspaceWindow = useCallback(() => {
     void service.loadWorkspaceWindow(workspaceID, routeView);
@@ -167,7 +177,7 @@ export function WorkspaceWorkbench({
     return <main className="h-screen min-h-0 bg-background" />;
   }
 
-  if (routeView === "agent" && agentWindowInput) {
+  if (routeView === "agent" && agentWindowInput && agentEnabled) {
     return (
       <StandaloneAgentWindow
         {...agentWindowInput}
@@ -209,6 +219,17 @@ function ReadyWorkspaceWorkbench({
     enableWindowCloseGuard,
     state
   });
+  const runtimeAccess = runtime.workbenchHostService.getRuntimeAccess();
+  const agentEnabled = isWorkspaceWorkbenchCapabilityEnabled(
+    runtimeAccess,
+    "agent"
+  );
+  const filesEnabled = isWorkspaceWorkbenchCapabilityEnabled(
+    runtimeAccess,
+    "files"
+  );
+  const localFeaturesEnabled =
+    isWorkspaceWorkbenchLocalFeatureEnabled(runtimeAccess);
   const hostInput = runtime.hostInput;
   const [workbenchHost, setWorkbenchHost] =
     useState<WorkbenchHostHandle | null>(null);
@@ -260,6 +281,9 @@ function ReadyWorkspaceWorkbench({
       request: Parameters<NonNullable<typeof hostInput.onDockEntryAction>>[0]
     ) => {
       if (request.actionId === workspaceLaunchpadDockActionId) {
+        if (!localFeaturesEnabled) {
+          return;
+        }
         setLaunchpadOpenTrigger("dock");
         setLaunchpadOpen(true);
         return;
@@ -296,7 +320,8 @@ function ReadyWorkspaceWorkbench({
       appCenterService,
       hostInput.contributions,
       hostInput.dockEntries,
-      hostInput.onDockEntryAction
+      hostInput.onDockEntryAction,
+      localFeaturesEnabled
     ]
   );
   const contributions = useMemo(
@@ -347,73 +372,80 @@ function ReadyWorkspaceWorkbench({
         return;
       }
 
-      unregisterAgentGuiLaunchRef.current =
-        registerWorkspaceAgentGuiLaunchHandler(
+      if (agentEnabled) {
+        unregisterAgentGuiLaunchRef.current =
+          registerWorkspaceAgentGuiLaunchHandler(
+            state.workspace.id,
+            async ({
+              agentSessionId,
+              agentTargetId,
+              autoSubmit,
+              draftPrompt,
+              openInNewWindow,
+              provider,
+              userProjectPath
+            }) => {
+              const normalizedDraftPrompt = draftPrompt?.trim() ?? "";
+              await host.launchNode(
+                normalizedDraftPrompt
+                  ? createWorkspaceAgentGuiUnifiedDraftLaunchRequest({
+                      agentTargetId,
+                      autoSubmit,
+                      draftPrompt: normalizedDraftPrompt,
+                      openInNewWindow,
+                      provider,
+                      userProjectPath
+                    })
+                  : createWorkspaceAgentGuiUnifiedSessionLaunchRequest({
+                      agentTargetId,
+                      agentSessionId,
+                      openInNewWindow,
+                      provider
+                    })
+              );
+            }
+          );
+      }
+      if (filesEnabled) {
+        unregisterFilesLaunchRef.current = registerWorkspaceFilesLaunchHandler(
           state.workspace.id,
-          async ({
-            agentSessionId,
-            agentTargetId,
-            autoSubmit,
-            draftPrompt,
-            openInNewWindow,
-            provider,
-            userProjectPath
-          }) => {
-            const normalizedDraftPrompt = draftPrompt?.trim() ?? "";
-            await host.launchNode(
-              normalizedDraftPrompt
-                ? createWorkspaceAgentGuiUnifiedDraftLaunchRequest({
-                    agentTargetId,
-                    autoSubmit,
-                    draftPrompt: normalizedDraftPrompt,
-                    openInNewWindow,
-                    provider,
-                    userProjectPath
-                  })
-                : createWorkspaceAgentGuiUnifiedSessionLaunchRequest({
-                    agentTargetId,
-                    agentSessionId,
-                    openInNewWindow,
-                    provider
-                  })
+          async (request) => {
+            return openWorkspaceFilesNode(
+              host,
+              request,
+              runtime.workspaceFileManagerService
             );
           }
         );
-      unregisterFilesLaunchRef.current = registerWorkspaceFilesLaunchHandler(
-        state.workspace.id,
-        async (request) => {
-          return openWorkspaceFilesNode(
-            host,
-            request,
-            runtime.workspaceFileManagerService
+      }
+      if (localFeaturesEnabled) {
+        unregisterIssueManagerLaunchRef.current =
+          registerWorkspaceIssueManagerLaunchHandler(
+            state.workspace.id,
+            async (request) => {
+              return openWorkspaceIssueManagerNode(host, request);
+            }
           );
-        }
-      );
-      unregisterIssueManagerLaunchRef.current =
-        registerWorkspaceIssueManagerLaunchHandler(
+        unregisterGroupChatLaunchRef.current = registerGroupChatLaunchHandler(
           state.workspace.id,
           async (request) => {
-            return openWorkspaceIssueManagerNode(host, request);
+            return openGroupChatNode(host, appCenterService, request);
           }
         );
-      unregisterGroupChatLaunchRef.current = registerGroupChatLaunchHandler(
-        state.workspace.id,
-        async (request) => {
-          return openGroupChatNode(host, appCenterService, request);
-        }
-      );
-      unregisterBrowserLaunchRef.current =
-        registerWorkspaceBrowserLaunchHandler(
-          state.workspace.id,
-          async (request) => {
-            return openWorkspaceBrowserNode(host, request);
-          }
-        );
+        unregisterBrowserLaunchRef.current =
+          registerWorkspaceBrowserLaunchHandler(
+            state.workspace.id,
+            async (request) => {
+              return openWorkspaceBrowserNode(host, request);
+            }
+          );
+      }
       unregisterWorkbenchNodeLaunchRef.current =
         registerWorkspaceWorkbenchNodeLaunchHandler(
           state.workspace.id,
           async (request) => {
             const shouldPrepublishIntent =
+              localFeaturesEnabled &&
               shouldPublishWorkspaceAppLaunchIntentBeforeLaunch({
                 appCenterService,
                 payload: request.payload,
@@ -450,7 +482,15 @@ function ReadyWorkspaceWorkbench({
           }
         );
     },
-    [appCenterService, runtime, state.workspace.id, workspaceAppExternalApi]
+    [
+      agentEnabled,
+      appCenterService,
+      filesEnabled,
+      localFeaturesEnabled,
+      runtime,
+      state.workspace.id,
+      workspaceAppExternalApi
+    ]
   );
   const windowManagement = useMemo<WorkbenchWindowManagementConfig>(
     () => ({
@@ -495,6 +535,9 @@ function ReadyWorkspaceWorkbench({
         request.feature === "app-center" ||
         request.feature === "issue-manager"
       ) {
+        if (!localFeaturesEnabled) {
+          return;
+        }
         void workbenchHost.launchNode({
           reason: "host",
           typeId:
@@ -505,10 +548,16 @@ function ReadyWorkspaceWorkbench({
         return;
       }
       if (request.feature === "message-center") {
+        if (!agentEnabled) {
+          return;
+        }
         requestWorkspaceMessageCenterOpen(workspaceId);
         return;
       }
       if (request.feature === "agent-manage") {
+        if (!agentEnabled || !localFeaturesEnabled) {
+          return;
+        }
         setAgentProviderManageFocusedProvider(
           isDesktopAgentGUIProvider(request.provider) ? request.provider : null
         );
@@ -516,6 +565,9 @@ function ReadyWorkspaceWorkbench({
         return;
       }
       if (request.feature === "agent-chat") {
+        if (!agentEnabled) {
+          return;
+        }
         // “已绑定，去使用”：优先打开请求指定的 provider，再回退到默认 provider。
         const snapshot = agentProviderStatusService.getSnapshot();
         const preferred = resolveWorkspaceAgentChatProvider({
@@ -543,6 +595,9 @@ function ReadyWorkspaceWorkbench({
             return;
           }
           if (intent.kind === "action") {
+            if (runtimeAccess.runtimeMode === "remote") {
+              return;
+            }
             await agentProviderStatusService.runAction(
               preferred,
               intent.actionId,
@@ -556,6 +611,9 @@ function ReadyWorkspaceWorkbench({
         return;
       }
       if (request.feature === "agent-connect") {
+        if (!agentEnabled) {
+          return;
+        }
         // “绑定 Agent”：走 tutti 既有的绑定流程，与点登录按钮一致。
         // - 未安装 → install（codex：底部连接检测卡片）
         // - 未登录 → login（claude-code：终端面板 + 网页授权）
@@ -576,6 +634,9 @@ function ReadyWorkspaceWorkbench({
           return;
         }
         if (intent.kind === "action" && targetStatus) {
+          if (runtimeAccess.runtimeMode === "remote") {
+            return;
+          }
           void agentProviderStatusService
             .runAction(targetStatus.provider, intent.actionId, {
               workbenchHost,
@@ -587,7 +648,10 @@ function ReadyWorkspaceWorkbench({
       }
     });
   }, [
+    agentEnabled,
     agentProviderStatusService,
+    localFeaturesEnabled,
+    runtimeAccess.runtimeMode,
     runtime.workbenchHostService,
     state.workspace.id,
     workbenchHost
@@ -595,12 +659,16 @@ function ReadyWorkspaceWorkbench({
 
   useWorkspaceOnboardingAutoOpen({
     appCenterService,
+    enabled: localFeaturesEnabled,
     workbenchHost,
     workbenchHostService: runtime.workbenchHostService,
     workspaceId: state.workspace.id
   });
 
   useEffect(() => {
+    if (!agentEnabled) {
+      return undefined;
+    }
     const broadcastAgentBound = () => {
       const snapshot = agentProviderStatusService.getSnapshot();
       const agentBound = snapshot.statuses.some(
@@ -610,7 +678,7 @@ function ReadyWorkspaceWorkbench({
     };
     broadcastAgentBound();
     return agentProviderStatusService.subscribe(broadcastAgentBound);
-  }, [agentProviderStatusService, runtime.workbenchHostService]);
+  }, [agentEnabled, agentProviderStatusService, runtime.workbenchHostService]);
 
   useEffect(() => {
     const missionControlShortcutsEnabled =
@@ -677,6 +745,9 @@ function ReadyWorkspaceWorkbench({
       event.preventDefault();
       event.stopPropagation();
       if (action === "new-agent-conversation") {
+        if (!agentEnabled) {
+          return;
+        }
         void openWorkspaceWorkbenchAgentConversationShortcut({
           defaultProvider: normalizeDesktopAgentGUIProvider(
             runtime.defaultAgentProvider
@@ -699,6 +770,7 @@ function ReadyWorkspaceWorkbench({
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [
+    agentEnabled,
     runtime.featureFlags,
     runtime.workbenchShortcuts,
     runtime.shortcutsEnabled,
@@ -714,7 +786,9 @@ function ReadyWorkspaceWorkbench({
         launchpadOpen && "workspace-workbench-shell--launchpad-open"
       )}
     >
-      <WorkspaceAppCenterIntegration workspaceId={state.workspace.id} />
+      {localFeaturesEnabled ? (
+        <WorkspaceAppCenterIntegration workspaceId={state.workspace.id} />
+      ) : null}
       <WorkbenchHost
         captureNodePreviewImage={hostInput.captureNodePreviewImage}
         className="h-full"
@@ -775,39 +849,47 @@ function ReadyWorkspaceWorkbench({
         windowManagement={windowManagement}
         workspaceId={hostInput.workspaceId}
       />
-      <WorkspaceAppExternalBridge
-        api={workspaceAppExternalApi}
-        openFile={openWorkspaceAppExternalFile}
-        workspaceId={state.workspace.id}
-      />
-      <DesktopAgentProviderManageDialog
-        agentProviderStatusService={agentProviderStatusService}
-        focusedProvider={agentProviderManageFocusedProvider}
-        open={agentProviderManageDialogOpen}
-        workbenchHost={workbenchHost}
-        workspaceId={state.workspace.id}
-        onOpenChange={setAgentProviderManageDialogOpen}
-      />
-      <WorkspaceLaunchpadOverlay
-        dockIconStyle={runtime.dockIconStyle}
-        dockPlacement={runtime.dockPlacement}
-        host={workbenchHost}
-        open={launchpadOpen}
-        openTrigger={launchpadOpenTrigger}
-        themeAppearance={runtime.themeAppearance}
-        workspaceId={state.workspace.id}
-        onClose={closeLaunchpad}
-      />
+      {localFeaturesEnabled ? (
+        <>
+          <WorkspaceAppExternalBridge
+            api={workspaceAppExternalApi}
+            openFile={openWorkspaceAppExternalFile}
+            workspaceId={state.workspace.id}
+          />
+          <WorkspaceLaunchpadOverlay
+            dockIconStyle={runtime.dockIconStyle}
+            dockPlacement={runtime.dockPlacement}
+            host={workbenchHost}
+            open={launchpadOpen}
+            openTrigger={launchpadOpenTrigger}
+            themeAppearance={runtime.themeAppearance}
+            workspaceId={state.workspace.id}
+            onClose={closeLaunchpad}
+          />
+        </>
+      ) : null}
+      {agentEnabled && localFeaturesEnabled ? (
+        <DesktopAgentProviderManageDialog
+          agentProviderStatusService={agentProviderStatusService}
+          focusedProvider={agentProviderManageFocusedProvider}
+          open={agentProviderManageDialogOpen}
+          workbenchHost={workbenchHost}
+          workspaceId={state.workspace.id}
+          onOpenChange={setAgentProviderManageDialogOpen}
+        />
+      ) : null}
       <WorkspaceCloseGuardDialog
         request={runtime.closeDialog.request}
         onCancel={runtime.closeDialog.onCancel}
         onConfirm={runtime.closeDialog.onConfirm}
       />
-      <AgentEnvPanel
-        agentProviderStatusService={agentProviderStatusService}
-        workspaceId={state.workspace.id}
-        workbenchHost={workbenchHost ?? undefined}
-      />
+      {agentEnabled && localFeaturesEnabled ? (
+        <AgentEnvPanel
+          agentProviderStatusService={agentProviderStatusService}
+          workspaceId={state.workspace.id}
+          workbenchHost={workbenchHost ?? undefined}
+        />
+      ) : null}
     </main>
   );
 }

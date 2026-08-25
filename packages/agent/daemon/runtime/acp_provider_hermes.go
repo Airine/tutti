@@ -7,6 +7,14 @@ func NewHermesAdapter(transport ProcessTransport) *standardACPAdapter {
 }
 
 func NewHermesAdapterWithHostMetadata(transport ProcessTransport, host HostMetadata) *standardACPAdapter {
+	return newHermesAdapterWithHostMetadataAndCommandResolver(transport, host, nil)
+}
+
+func newHermesAdapterWithHostMetadataAndCommandResolver(
+	transport ProcessTransport,
+	host HostMetadata,
+	commandResolver ProviderCommandResolver,
+) *standardACPAdapter {
 	return &standardACPAdapter{
 		config: standardACPConfig{
 			provider:            ProviderHermes,
@@ -19,6 +27,7 @@ func NewHermesAdapterWithHostMetadata(transport ProcessTransport, host HostMetad
 			},
 			initializeParams: func() map[string]any { return defaultACPInitializeParams(host) },
 			env:              func(session Session) []string { return standardACPEnv(session, host) },
+			commandResolver:  commandResolver,
 		},
 		transport: transport,
 		host:      host,

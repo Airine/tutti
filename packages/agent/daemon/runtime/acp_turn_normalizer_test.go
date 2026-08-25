@@ -2,10 +2,25 @@ package agentruntime
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	activityshared "github.com/tutti-os/tutti/packages/agent/daemon/activity/events"
 )
+
+func TestACPTurnNormalizerRestrictedModeDisablesHostDiagnostics(t *testing.T) {
+	t.Setenv("TUTTI_ACP_TOOL_DEBUG", "true")
+
+	if acpToolCallDiagnosticEnabled(false) {
+		t.Fatal("restricted ACP tool-call diagnostics are enabled")
+	}
+	if !acpToolCallDiagnosticEnabled(true) {
+		t.Fatal("Local ACP tool-call diagnostics did not honor the debug environment")
+	}
+	if normalizer := newACPTurnNormalizer(false); normalizer.allowHostDiagnostics {
+		t.Fatal("restricted ACP turn normalizer allows host diagnostics")
+	}
+}
 
 func TestFinalizeThinkingItemReplacesWordTokenStream(t *testing.T) {
 	t.Parallel()
@@ -180,5 +195,55 @@ func TestAppendThinkingChunkStillStreamsWithoutReviewPresentation(t *testing.T) 
 	}
 	if !strings.Contains(events[0].Payload.Content, "Need context.") {
 		t.Fatalf("content = %q", events[0].Payload.Content)
+	}
+}
+
+func TestACPTurnNormalizerSerializesTerminalWithConcurrentUpdates(t *testing.T) {
+	t.Parallel()
+
+	session := testSession()
+	normalizer := newACPTurnNormalizer()
+	if events := normalizer.AppendAssistantChunk(session, "turn-1", "before"); len(events) != 1 {
+		t.Fatalf("initial assistant events = %d, want 1", len(events))
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for index := 0; index < 32; index++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = normalizer.AppendAssistantChunk(session, "turn-1", " update")
+			_ = normalizer.AppendThinkingChunk(session, "turn-1", "thinking")
+			_, _ = normalizer.ToolCallEvents(session, "turn-1", map[string]any{
+				"toolCallId": "call-1",
+				"status":     "in_progress",
+				"title":      "tool",
+				"kind":       "execute",
+			})
+		}()
+	}
+	terminal := make(chan []activityshared.Event, 1)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		terminal <- normalizer.FinishInterrupted(session, "turn-1", "interrupted")
+	}()
+
+	close(start)
+	wg.Wait()
+	if events := <-terminal; len(events) == 0 {
+		t.Fatal("FinishInterrupted emitted no terminal snapshots")
+	}
+	if events := normalizer.AppendAssistantChunk(session, "turn-1", "late"); len(events) != 0 {
+		t.Fatalf("late assistant events = %d, want 0 after terminal", len(events))
+	}
+	if events := normalizer.AppendThinkingChunk(session, "turn-1", "late"); len(events) != 0 {
+		t.Fatalf("late thinking events = %d, want 0 after terminal", len(events))
+	}
+	if events := normalizer.FinishFailed(session, "turn-1"); len(events) != 0 {
+		t.Fatalf("duplicate terminal events = %d, want 0", len(events))
 	}
 }

@@ -59,6 +59,32 @@ test("tutti asset protocol resolves packaged renderer assets", () => {
   }
 });
 
+test("tutti asset protocol resolves isolated Enterprise renderer assets", () => {
+  const appPath = mkdtempSync(join(tmpdir(), "tutti-asset-enterprise-"));
+  const builtAssetPath = join(
+    appPath,
+    "out-enterprise",
+    "renderer",
+    "assets",
+    "codex-rounded-enterprise.png"
+  );
+  mkdirSync(dirname(builtAssetPath), { recursive: true });
+  writeFileSync(builtAssetPath, "");
+
+  try {
+    assert.equal(
+      resolveTuttiAssetProtocolFilePath(
+        "tutti-asset://agent/codex.png",
+        appPath,
+        true
+      ),
+      builtAssetPath
+    );
+  } finally {
+    rmSync(appPath, { force: true, recursive: true });
+  }
+});
+
 test("tutti asset protocol resolves packaged codex rounded asset", () => {
   const appPath = mkdtempSync(join(tmpdir(), "tutti-asset-codex-"));
   const builtAssetPath = join(

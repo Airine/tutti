@@ -14,7 +14,13 @@ import {
   type AppUpdateStatus,
   type ConfigureAppUpdatesInput
 } from "../../shared/contracts/ipc.ts";
-import { getDesktopLogger, type DesktopLogger } from "../logging.ts";
+import { getDesktopLogger } from "../logging.ts";
+import { createElectronUpdaterLogger } from "./appUpdateLogger.ts";
+import {
+  formatAppUpdateErrorDetail,
+  normalizeAppUpdateMessage
+} from "./appUpdateError.ts";
+export { createElectronUpdaterLogger } from "./appUpdateLogger.ts";
 import {
   resolveMacAppBundlePath,
   resolveMacUpdaterSupport
@@ -31,13 +37,6 @@ const { app, BrowserWindow } = electron;
 const updateCheckIntervalMs = 1000 * 60 * 60 * 3;
 
 type DriverDisposer = () => void;
-
-interface ElectronUpdaterLogger {
-  debug?(message?: unknown, ...optionalParams: unknown[]): void;
-  error(message?: unknown, ...optionalParams: unknown[]): void;
-  info(message?: unknown, ...optionalParams: unknown[]): void;
-  warn(message?: unknown, ...optionalParams: unknown[]): void;
-}
 
 interface AppUpdateDriver {
   checkForUpdates(): Promise<void>;
@@ -149,52 +148,6 @@ export function createElectronAppUpdateDriver(
   };
 }
 
-export function createElectronUpdaterLogger(options: {
-  logger: Pick<DesktopLogger, "debug" | "error" | "info" | "warn">;
-  shouldSuppressNoPublishedVersionsError(): boolean;
-}): ElectronUpdaterLogger {
-  const formatArguments = (
-    message?: unknown,
-    optionalParams: unknown[] = []
-  ): string => [message, ...optionalParams].map(formatLogArgument).join(" ");
-
-  return {
-    debug(message, ...optionalParams) {
-      options.logger.debug("electron updater debug", {
-        detail: formatArguments(message, optionalParams)
-      });
-    },
-    error(message, ...optionalParams) {
-      if (
-        options.shouldSuppressNoPublishedVersionsError() &&
-        isNoPublishedVersionsLogArgument(message)
-      ) {
-        options.logger.info(
-          "electron updater error deferred for prefixed GitHub release fallback",
-          {
-            detail: formatArguments(message, optionalParams)
-          }
-        );
-        return;
-      }
-
-      options.logger.error("electron updater error", {
-        detail: formatArguments(message, optionalParams)
-      });
-    },
-    info(message, ...optionalParams) {
-      options.logger.info("electron updater info", {
-        detail: formatArguments(message, optionalParams)
-      });
-    },
-    warn(message, ...optionalParams) {
-      options.logger.warn("electron updater warning", {
-        detail: formatArguments(message, optionalParams)
-      });
-    }
-  };
-}
-
 function buildBaseState(
   currentVersion: string,
   policy: AppUpdatePolicy,
@@ -229,57 +182,6 @@ function normalizeReleaseDate(
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
-function summarizeUpdateErrorMessage(message: string): string {
-  const normalized = message.replace(/\s+/g, " ").trim();
-  if (normalized.includes("Cannot parse releases feed")) {
-    return "Unable to read the update feed from GitHub Releases.";
-  }
-  if (
-    normalized.includes("Code signature at URL") &&
-    normalized.includes("did not pass validation")
-  ) {
-    return "macOS rejected the downloaded update because its code signature did not match this build. Download the latest release manually.";
-  }
-  if (
-    normalized.includes("net::ERR_INTERNET_DISCONNECTED") ||
-    normalized.includes("net::ERR_NETWORK_CHANGED")
-  ) {
-    return "Network connection was interrupted while checking for updates.";
-  }
-
-  return normalized.length <= 160
-    ? normalized
-    : `${normalized.slice(0, 157).trimEnd()}...`;
-}
-
-function normalizeMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return summarizeUpdateErrorMessage(error.message);
-  }
-
-  if (typeof error === "string" && error.trim().length > 0) {
-    return summarizeUpdateErrorMessage(error);
-  }
-
-  return "Unknown update error";
-}
-
-function formatErrorDetail(error: unknown): string {
-  if (error instanceof Error) {
-    return `${error.name}: ${error.message}`;
-  }
-
-  return typeof error === "string" ? error : String(error);
-}
-
-function formatLogArgument(value: unknown): string {
-  if (value instanceof Error) {
-    return value.stack ?? `${value.name}: ${value.message}`;
-  }
-
-  return typeof value === "string" ? value : String(value);
-}
-
 function envFlagEnabled(name: string): boolean {
   const value = process.env[name]?.trim().toLowerCase();
   return value === "1" || value === "true" || value === "yes" || value === "on";
@@ -308,13 +210,6 @@ function isNoPublishedVersionsError(error: unknown): boolean {
   return (
     error instanceof Error &&
     error.message.includes("No published versions on GitHub")
-  );
-}
-
-function isNoPublishedVersionsLogArgument(value: unknown): boolean {
-  return (
-    isNoPublishedVersionsError(value) ||
-    formatLogArgument(value).includes("No published versions on GitHub")
   );
 }
 
@@ -516,7 +411,7 @@ export function createAppUpdateService(
         state.policy,
         state.channel,
         "error",
-        normalizeMessage(error)
+        normalizeAppUpdateMessage(error)
       ),
       checkedAt: new Date().toISOString(),
       latestVersion: state.latestVersion,
@@ -662,18 +557,23 @@ export function createAppUpdateService(
       }
 
       activeCheckCanUsePrefixedFallback = Boolean(prefixedReleaseResolver);
-      activeCheckPromise = resolvedDriver.checkForUpdates().finally(() => {
+      activeCheckPromise = (async () => {
+        try {
+          await resolvedDriver.checkForUpdates();
+        } catch (error) {
+          const fallbackState = await applyPrefixedReleaseFallback(error);
+          if (!fallbackState) {
+            if (state.status !== "error") {
+              applyUpdaterError(new Error("Application update check failed."));
+            }
+            throw error;
+          }
+        }
+      })().finally(() => {
         activeCheckPromise = null;
         activeCheckCanUsePrefixedFallback = false;
       });
-      try {
-        await activeCheckPromise;
-      } catch (error) {
-        const fallbackState = await applyPrefixedReleaseFallback(error);
-        if (!fallbackState) {
-          throw error;
-        }
-      }
+      await activeCheckPromise;
       return state;
     },
     configure(input) {
@@ -809,7 +709,7 @@ export function createAppUpdateService(
   const runBackgroundCheck = (reason: string): void => {
     void service.checkForUpdates().catch((error) => {
       getDesktopLogger().warn("background application update check failed", {
-        error: formatErrorDetail(error),
+        error: formatAppUpdateErrorDetail(error),
         reason
       });
     });
@@ -879,8 +779,8 @@ export function createAppUpdateService(
       getDesktopLogger().warn(
         "failed to resolve prefixed GitHub desktop release",
         {
-          error: formatErrorDetail(fallbackError),
-          original_error: formatErrorDetail(error)
+          error: formatAppUpdateErrorDetail(fallbackError),
+          original_error: formatAppUpdateErrorDetail(error)
         }
       );
       return null;

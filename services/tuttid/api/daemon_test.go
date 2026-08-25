@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,6 +90,7 @@ type stubAgentSessionService struct {
 	sendInputFn                     func(context.Context, string, string, agentservice.SendInput) (agentservice.SendInputResult, error)
 	listGitBranchesFn               func(context.Context, string, string) (agentservice.GitBranches, error)
 	listGitBranchesForPathFn        func(context.Context, string, string) (agentservice.GitBranches, error)
+	readWorkspaceGitDiffFn          func(context.Context, string) (agentservice.GitDiffResult, error)
 	resolveGitPatchSupportForPathFn func(context.Context, string, string) (agentservice.GitPatchSupport, error)
 	applyGitPatchForPathFn          func(context.Context, string, agentservice.ApplyGitPatchInput) (agentservice.ApplyGitPatchResult, error)
 	updatePinFn                     func(context.Context, string, string, bool) (agentservice.Session, error)
@@ -329,6 +333,13 @@ func (s stubAgentSessionService) ListGitBranchesForPath(ctx context.Context, wor
 		return s.listGitBranchesForPathFn(ctx, workspaceID, workingDirectory)
 	}
 	return agentservice.GitBranches{}, nil
+}
+
+func (s stubAgentSessionService) ReadWorkspaceGitDiff(ctx context.Context, workspaceID string) (agentservice.GitDiffResult, error) {
+	if s.readWorkspaceGitDiffFn != nil {
+		return s.readWorkspaceGitDiffFn(ctx, workspaceID)
+	}
+	return agentservice.GitDiffResult{}, nil
 }
 
 func (s stubAgentSessionService) ResolveGitPatchSupportForPath(ctx context.Context, workspaceID string, cwd string) (agentservice.GitPatchSupport, error) {
@@ -1057,6 +1068,129 @@ func TestDaemonAPIGeneratedRoutesReadAgentSessionAttachment(t *testing.T) {
 	}
 }
 
+func TestDaemonAPIGeneratedRoutesReadWorkspaceGitDiffWithoutClientSelectedRoot(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterRoutes(mux, NewRoutes(DaemonAPI{
+		AgentSessionService: stubAgentSessionService{
+			readWorkspaceGitDiffFn: func(_ context.Context, workspaceID string) (agentservice.GitDiffResult, error) {
+				if workspaceID != "ws-1" {
+					t.Fatalf("workspaceID = %q, want ws-1", workspaceID)
+				}
+				return agentservice.GitDiffResult{
+					Status:         agentservice.GitDiffStatusReady,
+					Root:           "/workspace",
+					StagedPatch:    "diff --git a/staged.ts b/staged.ts\n",
+					UnstagedPatch:  "diff --git a/work.ts b/work.ts\n",
+					UntrackedPaths: []string{"notes.txt"},
+				}, nil
+			},
+		},
+	}))
+
+	recorder := performGeneratedRouteRequest(
+		t,
+		mux,
+		http.MethodGet,
+		"/v1/workspaces/ws-1/git-diff",
+		nil,
+	)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if cacheControl := recorder.Header().Get("Cache-Control"); cacheControl != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", cacheControl)
+	}
+
+	var response tuttigenerated.WorkspaceGitDiffResponse
+	decodeGeneratedRouteResponse(t, recorder, &response)
+	if response.Status != tuttigenerated.WorkspaceGitDiffStatusReady ||
+		response.Root == nil || *response.Root != "/workspace" ||
+		response.StagedPatch != "diff --git a/staged.ts b/staged.ts\n" ||
+		response.UnstagedPatch != "diff --git a/work.ts b/work.ts\n" ||
+		!slices.Equal(response.UntrackedPaths, []string{"notes.txt"}) {
+		t.Fatalf("response = %#v", response)
+	}
+}
+
+func TestDaemonAPIGeneratedRoutesReadWorkspaceGitDiffNonReadyResponsesContainNoContent(t *testing.T) {
+	for _, status := range []agentservice.GitDiffStatus{
+		agentservice.GitDiffStatusNotGitRepo,
+		agentservice.GitDiffStatusTooLarge,
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			mux := http.NewServeMux()
+			RegisterRoutes(mux, NewRoutes(DaemonAPI{
+				AgentSessionService: stubAgentSessionService{
+					readWorkspaceGitDiffFn: func(context.Context, string) (agentservice.GitDiffResult, error) {
+						return agentservice.GitDiffResult{
+							Status:         status,
+							Root:           "/must-not-cross-http",
+							StagedPatch:    "must-not-cross-http",
+							UnstagedPatch:  "must-not-cross-http",
+							UntrackedPaths: []string{"must-not-cross-http"},
+						}, nil
+					},
+				},
+			}))
+
+			recorder := performGeneratedRouteRequest(
+				t,
+				mux,
+				http.MethodGet,
+				"/v1/workspaces/ws-1/git-diff",
+				nil,
+			)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+			}
+			if cacheControl := recorder.Header().Get("Cache-Control"); cacheControl != "no-store" {
+				t.Fatalf("Cache-Control = %q, want no-store", cacheControl)
+			}
+
+			var response tuttigenerated.WorkspaceGitDiffResponse
+			decodeGeneratedRouteResponse(t, recorder, &response)
+			if response.Status != tuttigenerated.WorkspaceGitDiffStatus(status) ||
+				response.Root != nil || response.StagedPatch != "" || response.UnstagedPatch != "" ||
+				len(response.UntrackedPaths) != 0 {
+				t.Fatalf("response = %#v", response)
+			}
+		})
+	}
+}
+
+func TestDaemonAPIGeneratedRoutesReadWorkspaceGitDiffSanitizesRunnerErrors(t *testing.T) {
+	cause := errors.New("CANARY_TOKEN=/srv/private/assignment.env")
+	mux := http.NewServeMux()
+	RegisterRoutes(mux, NewRoutes(DaemonAPI{
+		AgentSessionService: stubAgentSessionService{
+			readWorkspaceGitDiffFn: func(context.Context, string) (agentservice.GitDiffResult, error) {
+				return agentservice.GitDiffResult{}, agentservice.WrapRunnerGitError(
+					agentservice.RunnerGitOperationReadDiff,
+					cause,
+				)
+			},
+		},
+	}))
+
+	recorder := performGeneratedRouteRequest(
+		t,
+		mux,
+		http.MethodGet,
+		"/v1/workspaces/ws-1/git-diff",
+		nil,
+	)
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusBadGateway, recorder.Body.String())
+	}
+	assertGeneratedRouteError(
+		t,
+		recorder,
+		tuttigenerated.WorkspaceOperationFailed,
+		apierrors.ReasonWorkspaceOperationFailed,
+		"runner execution operation failed: git_read_diff",
+	)
+}
+
 func TestDaemonAPIGeneratedRoutesApplyWorkspaceGitPatch(t *testing.T) {
 	mux := http.NewServeMux()
 	RegisterRoutes(mux, NewRoutes(DaemonAPI{
@@ -1118,6 +1252,107 @@ func TestDaemonAPIGeneratedRoutesApplyWorkspaceGitPatch(t *testing.T) {
 	}
 	if response.ExecOutput == nil || response.ExecOutput.Command != "git apply -R patch.diff" || response.ExecOutput.Stderr != "conflict" {
 		t.Fatalf("execOutput = %#v", response.ExecOutput)
+	}
+}
+
+func TestDaemonAPIGeneratedRoutesRejectOversizedWorkspaceGitPatchBody(t *testing.T) {
+	called := false
+	mux := http.NewServeMux()
+	RegisterRoutes(mux, NewRoutes(DaemonAPI{
+		AgentSessionService: stubAgentSessionService{
+			applyGitPatchForPathFn: func(context.Context, string, agentservice.ApplyGitPatchInput) (agentservice.ApplyGitPatchResult, error) {
+				called = true
+				return agentservice.ApplyGitPatchResult{}, nil
+			},
+		},
+	}))
+
+	body := io.MultiReader(
+		strings.NewReader(`{"cwd":"/workspace/project","diff":"`),
+		io.LimitReader(repeatingByteReader('x'), maxWorkspaceGitPatchRequestBodyBytes),
+		strings.NewReader(`"}`),
+	)
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/workspaces/ws-1/git-patch",
+		body,
+	)
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusBadRequest, recorder.Body.String())
+	}
+	if called {
+		t.Fatal("oversized Git patch request reached the service")
+	}
+	var protocolResponse tuttigenerated.ApiErrorResponse
+	decodeGeneratedRouteResponse(t, recorder, &protocolResponse)
+	if protocolResponse.Error.Code != tuttigenerated.InvalidRequest ||
+		protocolResponse.Error.Reason == nil ||
+		*protocolResponse.Error.Reason != apierrors.ReasonMalformedRequest {
+		t.Fatalf("protocol error = %#v", protocolResponse.Error)
+	}
+}
+
+func TestDaemonAPIGeneratedRoutesRejectOversizedWorkspaceGitCWDsBeforeService(t *testing.T) {
+	called := false
+	service := stubAgentSessionService{
+		listGitBranchesForPathFn: func(context.Context, string, string) (agentservice.GitBranches, error) {
+			called = true
+			return agentservice.GitBranches{}, nil
+		},
+		resolveGitPatchSupportForPathFn: func(context.Context, string, string) (agentservice.GitPatchSupport, error) {
+			called = true
+			return agentservice.GitPatchSupport{}, nil
+		},
+		applyGitPatchForPathFn: func(context.Context, string, agentservice.ApplyGitPatchInput) (agentservice.ApplyGitPatchResult, error) {
+			called = true
+			return agentservice.ApplyGitPatchResult{}, nil
+		},
+	}
+	mux := http.NewServeMux()
+	RegisterRoutes(mux, NewRoutes(DaemonAPI{AgentSessionService: service}))
+	oversized := strings.Repeat("x", maxWorkspaceGitCWDCharacters+1)
+
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{
+			name:   "branch list",
+			method: http.MethodGet,
+			path:   "/v1/workspaces/ws-1/git-branches?workingDirectory=" + oversized,
+		},
+		{
+			name:   "patch support",
+			method: http.MethodGet,
+			path:   "/v1/workspaces/ws-1/git-patch-support?cwd=" + oversized,
+		},
+		{
+			name:   "apply patch",
+			method: http.MethodPost,
+			path:   "/v1/workspaces/ws-1/git-patch",
+			body: map[string]any{
+				"cwd":  oversized,
+				"diff": "diff payload",
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			called = false
+			recorder := performGeneratedRouteRequest(t, mux, test.method, test.path, test.body)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusBadRequest, recorder.Body.String())
+			}
+			if called {
+				t.Fatal("oversized Git cwd reached the service")
+			}
+		})
 	}
 }
 

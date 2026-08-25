@@ -114,6 +114,10 @@ import {
 } from "../../../../../shared/theme/index.ts";
 import { useWorkspaceSettingsService } from "./useWorkspaceSettingsService";
 import { useWorkspaceWorkbenchHostService } from "./useWorkspaceWorkbenchHostService";
+import {
+  isWorkspaceWorkbenchLocalFeatureEnabled,
+  isWorkspaceWorkbenchSettingsSectionEnabled
+} from "../services/workspaceWorkbenchRuntimeAccess.ts";
 import { useAccountService } from "./useAccountService";
 import {
   WorkspaceSettingsActionButton,
@@ -200,13 +204,24 @@ export function WorkspaceSettingsPanel({
     useDesktopPreferencesService();
   const { service: settingsService, state: settingsState } =
     useWorkspaceSettingsService();
+  const workbenchHostService = useWorkspaceWorkbenchHostService();
+  const runtimeAccess = workbenchHostService.getRuntimeAccess();
+  const localFeaturesEnabled =
+    isWorkspaceWorkbenchLocalFeatureEnabled(runtimeAccess);
   const versionTapCountRef = useRef(0);
   const pendingFeatureFlags =
     desktopPreferencesState.changingFeatureFlags ??
     desktopPreferencesState.featureFlags;
   const labSectionVisible =
+    localFeaturesEnabled &&
     settingsState.developerPanelVisible &&
     isFeatureEnabled(pendingFeatureFlags, LAB_ENABLED_FLAG);
+  const activeSection = isWorkspaceWorkbenchSettingsSectionEnabled(
+    runtimeAccess,
+    settingsState.activeSection
+  )
+    ? settingsState.activeSection
+    : "general";
 
   useEffect(() => {
     if (settingsState.open) {
@@ -221,7 +236,7 @@ export function WorkspaceSettingsPanel({
   }, [labSectionVisible, settingsService, settingsState.activeSection]);
 
   const handleVersionTap = () => {
-    if (settingsState.developerPanelVisible) {
+    if (!localFeaturesEnabled || settingsState.developerPanelVisible) {
       return;
     }
 
@@ -284,19 +299,27 @@ export function WorkspaceSettingsPanel({
               id: "general" as const,
               label: t("workspace.settings.nav.general")
             },
-            {
-              id: "agent" as const,
-              label: t("workspace.settings.nav.agent")
-            },
+            ...(localFeaturesEnabled
+              ? [
+                  {
+                    id: "agent" as const,
+                    label: t("workspace.settings.nav.agent")
+                  }
+                ]
+              : []),
             {
               id: "appearance" as const,
               label: t("workspace.settings.nav.appearance")
             },
-            {
-              id: "apps" as const,
-              label: t("workspace.settings.nav.apps")
-            },
-            ...(settingsState.tuttiAgentSwitchEnabled
+            ...(localFeaturesEnabled
+              ? [
+                  {
+                    id: "apps" as const,
+                    label: t("workspace.settings.nav.apps")
+                  }
+                ]
+              : []),
+            ...(localFeaturesEnabled && settingsState.tuttiAgentSwitchEnabled
               ? [
                   {
                     id: "account" as const,
@@ -304,11 +327,15 @@ export function WorkspaceSettingsPanel({
                   }
                 ]
               : []),
-            {
-              id: "about" as const,
-              label: t("workspace.settings.nav.about")
-            },
-            ...(settingsState.developerPanelVisible
+            ...(localFeaturesEnabled
+              ? [
+                  {
+                    id: "about" as const,
+                    label: t("workspace.settings.nav.about")
+                  }
+                ]
+              : []),
+            ...(localFeaturesEnabled && settingsState.developerPanelVisible
               ? [
                   {
                     id: "developer" as const,
@@ -325,7 +352,7 @@ export function WorkspaceSettingsPanel({
                 ]
               : [])
           ].map((section) => {
-            const selected = settingsState.activeSection === section.id;
+            const selected = activeSection === section.id;
             return (
               <button
                 key={section.id}
@@ -347,7 +374,7 @@ export function WorkspaceSettingsPanel({
 
         <div className="col-start-2 row-start-2 flex min-h-0 flex-col max-[760px]:col-start-1 max-[760px]:row-start-3">
           <div className="flex min-h-0 flex-1 flex-col gap-0 overflow-y-auto px-[22px] pb-[22px] pt-0 max-[760px]:px-5 max-[760px]:pb-6">
-            {settingsState.activeSection === "general" ? (
+            {activeSection === "general" ? (
               <WorkspaceGeneralSettingsSection
                 changingLocale={desktopPreferencesState.changingLocale}
                 changingSleepPreventionMode={
@@ -364,7 +391,7 @@ export function WorkspaceSettingsPanel({
                   desktopPreferencesState.sleepPreventionMode
                 }
               />
-            ) : settingsState.activeSection === "agent" ? (
+            ) : activeSection === "agent" ? (
               <WorkspaceAgentSettingsSection
                 agentConversationDetailMode={
                   desktopPreferencesState.agentConversationDetailMode
@@ -397,7 +424,7 @@ export function WorkspaceSettingsPanel({
                 }}
                 onOpenExternalAgentImport={onOpenExternalAgentImport}
               />
-            ) : settingsState.activeSection === "appearance" ? (
+            ) : activeSection === "appearance" ? (
               <WorkspaceAppearanceSettingsSection
                 changingDockPlacement={
                   desktopPreferencesState.changingDockPlacement
@@ -435,7 +462,7 @@ export function WorkspaceSettingsPanel({
                   desktopPreferencesState.workbenchWindowSnapping
                 }
               />
-            ) : settingsState.activeSection === "apps" ? (
+            ) : activeSection === "apps" ? (
               <WorkspaceAppsSettingsSection
                 managedModels={settingsState.managedModels}
                 onBeginDraft={(provider) => {
@@ -477,7 +504,7 @@ export function WorkspaceSettingsPanel({
                   );
                 }}
               />
-            ) : settingsState.activeSection === "lab" ? (
+            ) : activeSection === "lab" ? (
               <WorkspaceLabSettingsSection
                 changingFeatureFlags={
                   desktopPreferencesState.changingFeatureFlags
@@ -491,9 +518,9 @@ export function WorkspaceSettingsPanel({
                   void settingsService.changeWorkbenchShortcuts(shortcuts);
                 }}
               />
-            ) : settingsState.activeSection === "account" ? (
+            ) : activeSection === "account" ? (
               <WorkspaceAccountSettingsSection />
-            ) : settingsState.activeSection === "about" ? (
+            ) : activeSection === "about" ? (
               <WorkspaceAboutSettingsSection
                 developerLogs={settingsState.developerLogs}
                 onVersionTap={handleVersionTap}

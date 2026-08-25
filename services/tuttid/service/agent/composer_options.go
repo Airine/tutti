@@ -112,6 +112,15 @@ type ComposerOptions struct {
 }
 
 func (s *Service) GetComposerOptions(ctx context.Context, input ComposerOptionsInput) (ComposerOptions, error) {
+	input.WorkspaceID = strings.TrimSpace(input.WorkspaceID)
+	if err := s.validateWorkspaceAccess(input.WorkspaceID); err != nil {
+		return ComposerOptions{}, err
+	}
+	projectedSettings, err := s.SessionFeaturePolicy.applyComposerSettings(input.Settings)
+	if err != nil {
+		return ComposerOptions{}, err
+	}
+	input.Settings = projectedSettings
 	provider := agentprovider.Normalize(input.Provider)
 	agentTargetID := strings.TrimSpace(input.AgentTargetID)
 	if agentTargetID != "" {
@@ -138,6 +147,13 @@ func (s *Service) GetComposerOptions(ctx context.Context, input ComposerOptionsI
 		ReasoningEffort:  strings.TrimSpace(input.Settings.ReasoningEffort),
 		Speed:            strings.TrimSpace(input.Settings.Speed),
 	})
+	if policy, enforced := enforcedAgentModelCatalog(s.ModelCatalog); enforced {
+		allowedModel, err := policy.ResolveAllowedModel(ctx, provider, settings.Model)
+		if err != nil {
+			return ComposerOptions{}, err
+		}
+		settings.Model = allowedModel
+	}
 	effectiveSettings := resolveComposerEffectiveSettings(
 		ctx,
 		provider,
@@ -146,12 +162,14 @@ func (s *Service) GetComposerOptions(ctx context.Context, input ComposerOptionsI
 	)
 	locale := normalizeComposerLocale(input.Locale)
 	permissionConfig := composerPermissionConfig(provider, effectiveSettings.PermissionModeID, locale)
+	_, enforcedModelCatalog := enforcedAgentModelCatalog(s.ModelCatalog)
 	modelOptions := s.enrichModelCapabilityOptions(ctx, provider, composerSelectedModelOptions(effectiveSettings.Model))
-	if provider == agentprovider.ClaudeCode {
+	if provider == agentprovider.ClaudeCode && !enforcedModelCatalog {
 		modelOptions = []ComposerConfigOptionValue{}
 	}
+	capabilities := s.SessionFeaturePolicy.composerCapabilities(provider)
 	runtimeContext := map[string]any{
-		"capabilities":     composerProviderCapabilities(provider),
+		"capabilities":     capabilities,
 		"configOptions":    composerConfigOptions(provider, effectiveSettings, modelOptions),
 		"model":            nullableString(effectiveSettings.Model),
 		"permissionModeId": nullableString(effectiveSettings.PermissionModeID),
@@ -172,7 +190,7 @@ func (s *Service) GetComposerOptions(ctx context.Context, input ComposerOptionsI
 	if len(capabilityErrors) > 0 {
 		runtimeContext["capabilityCatalogErrors"] = capabilityErrors
 	}
-	if composerOptionsProviderUsesModelCatalog(provider) {
+	if enforcedModelCatalog || composerOptionsProviderUsesModelCatalog(provider) {
 		if catalogOptions, source, ok := composerModelOptionsFromCatalog(ctx, s.ModelCatalog, provider, effectiveSettings.Model); ok {
 			modelOptions = s.enrichModelCapabilityOptions(ctx, provider, catalogOptions)
 			runtimeContext["configOptions"] = composerConfigOptions(provider, effectiveSettings, modelOptions)
@@ -190,11 +208,20 @@ func (s *Service) GetComposerOptions(ctx context.Context, input ComposerOptionsI
 		Skills:            skills,
 		CapabilityCatalog: capabilityCatalog,
 	}
-	if composerProfileFor(provider).LiveModelDiscovery {
+	if enforcedModelCatalog {
+		options.ModelConfig = enforcedComposerModelConfig(provider, effectiveSettings.Model, modelOptions)
+	}
+	if composerProfileFor(provider).LiveModelDiscovery && !enforcedModelCatalog {
 		var err error
 		options, err = s.mergeLiveComposerModelsForComposerOptions(ctx, input, effectiveSettings, options)
 		if err != nil {
 			return ComposerOptions{}, err
+		}
+	}
+	if s.SessionFeaturePolicy != nil {
+		options.RuntimeContext = s.SessionFeaturePolicy.projectRuntimeContext(options.RuntimeContext)
+		for index := range options.ModelConfig.Options {
+			options.ModelConfig.Options[index].SupportsImageInput = boolPointer(false)
 		}
 	}
 	return options, nil
@@ -274,36 +301,6 @@ func composerDefaultSpeed(provider string) string {
 		return speedTierStandard
 	}
 	return ""
-}
-
-func composerDefaultReasoningEffort(provider string) string {
-	return composerProfileFor(provider).DefaultReasoningEffort
-}
-
-func composerDefaultModel(
-	ctx context.Context,
-	provider string,
-	catalog AgentModelCatalog,
-) string {
-	if composerOptionsProviderUsesModelCatalog(provider) && catalog != nil {
-		result, err := catalog.ListModels(ctx, provider)
-		if err == nil {
-			for _, model := range result.Models {
-				modelID := strings.TrimSpace(model.ID)
-				if model.IsDefault && modelID != "" {
-					return modelID
-				}
-			}
-		}
-	}
-	switch provider {
-	case agentprovider.Codex:
-		return strings.TrimSpace(readCodexConfiguredDefaultModel())
-	case agentprovider.ClaudeCode:
-		return strings.TrimSpace(readClaudeCodeConfiguredDefaultModel())
-	default:
-		return ""
-	}
 }
 
 func composerConfigOptions(provider string, settings ComposerSettings, modelOptions []ComposerConfigOptionValue) []map[string]any {
@@ -417,7 +414,12 @@ func clampComposerPlanModeForProvider(provider string, planMode bool) bool {
 // composerProviderSupportsPlanMode mirrors the static capability defaults so
 // the daemon clamps plan mode for providers that never negotiate it.
 func composerProviderSupportsPlanMode(provider string) bool {
-	return composerProviderSupportsCapability(provider, "planMode")
+	for _, capability := range composerProfileFor(provider).Capabilities {
+		if capability == "planMode" {
+			return true
+		}
+	}
+	return false
 }
 
 // clampComposerBrowserUseForProvider resolves the tri-state browser-use toggle

@@ -334,11 +334,13 @@ export async function openWorkspaceOnboardingIfNeeded({
 
 export function useWorkspaceOnboardingAutoOpen({
   appCenterService,
+  enabled,
   workbenchHost,
   workbenchHostService,
   workspaceId
 }: {
   appCenterService: WorkspaceOnboardingAppCenterService;
+  enabled: boolean;
   workbenchHost: WorkbenchHostHandle | null;
   workbenchHostService: OpenWorkspaceOnboardingInput["workbenchHostService"];
   workspaceId: string;
@@ -347,6 +349,9 @@ export function useWorkspaceOnboardingAutoOpen({
 
   useEffect(() => {
     const normalizedWorkspaceId = workspaceId.trim();
+    if (!enabled) {
+      return;
+    }
     if (!workbenchHost || !normalizedWorkspaceId) {
       if (normalizedWorkspaceId) {
         logAutoOpenDiagnostic(workbenchHostService, {
@@ -399,7 +404,13 @@ export function useWorkspaceOnboardingAutoOpen({
       canceled = true;
       activeWorkspaceIdsRef.current.delete(normalizedWorkspaceId);
     };
-  }, [appCenterService, workbenchHost, workbenchHostService, workspaceId]);
+  }, [
+    appCenterService,
+    enabled,
+    workbenchHost,
+    workbenchHostService,
+    workspaceId
+  ]);
 }
 
 function defaultWait(delayMs: number): Promise<void> {

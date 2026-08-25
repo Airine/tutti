@@ -95,7 +95,7 @@ func cursorACPCommandResolver(context.Context, string) (ProviderCommand, error) 
 	if path := resolver.ResolveBinary(cursorAgentBinaryNames, nil); path != "" {
 		return ProviderCommand{Command: []string{path, "acp"}}, nil
 	}
-	return ProviderCommand{}, nil
+	return ProviderCommand{Command: []string{"cursor-agent", "acp"}}, nil
 }
 
 func cursorACPCommandWithPluginDir(command []string, session Session) []string {

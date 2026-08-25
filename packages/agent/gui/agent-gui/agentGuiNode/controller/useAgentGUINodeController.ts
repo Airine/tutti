@@ -1396,12 +1396,22 @@ function getAgentGUIErrorMessage(error: unknown): string {
     return translate("messages.agentSettingsRequireNewSession");
   }
   if (error && typeof error === "object") {
-    const debugMessage = (error as { debugMessage?: unknown }).debugMessage;
+    const record = error as {
+      debugMessage?: unknown;
+      message?: unknown;
+    };
+    const debugMessage = record.debugMessage;
     if (typeof debugMessage === "string" && debugMessage.trim()) {
       return debugMessage.trim();
     }
+    if (typeof record.message === "string" && record.message.trim()) {
+      return record.message.trim();
+    }
   }
-  return error instanceof Error ? error.message : String(error);
+  if (error instanceof Error && error.message.trim()) {
+    return error.message.trim();
+  }
+  return translate("common.unknownError");
 }
 
 function getAgentGUIRawErrorMessage(error: unknown): string | null {

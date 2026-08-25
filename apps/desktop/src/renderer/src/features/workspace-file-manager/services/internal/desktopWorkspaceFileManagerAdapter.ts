@@ -14,6 +14,7 @@ import { resolveDesktopErrorMessage } from "../../../../lib/desktopErrors.ts";
 import type { DesktopLocale } from "../../../../../../shared/i18n/index.ts";
 import { extractDesktopDroppedPaths } from "../desktopDroppedPaths.ts";
 import type { WorkspaceFileManagerServiceDependencies } from "./workspaceFileManagerService.ts";
+import { readDesktopWorkspacePreview } from "../desktopWorkspacePreviewReader.ts";
 
 interface DesktopWorkspaceFileManagerAdapterDependencies extends WorkspaceFileManagerServiceDependencies {
   notifyPreviewUnsupportedFallback(): void;
@@ -35,9 +36,21 @@ export function createDesktopWorkspaceFileManagerAdapter(
   const hostFilesApi = dependencies.hostFilesApi;
   const tuttidClient = dependencies.tuttidClient;
   const platformApi = dependencies.platformApi;
+  const remote = dependencies.runtimeMode === "remote";
+  const filesEnabled =
+    !remote || dependencies.remoteCapabilities?.includes("files") === true;
+  const requireFilesCapability = (): void => {
+    if (!filesEnabled) {
+      throw new DOMException(
+        "Remote desktop capability is not authorized: files",
+        "NotAllowedError"
+      );
+    }
+  };
 
   return {
     async createDirectory(input): Promise<WorkspaceFileEntry> {
+      requireFilesCapability();
       const response = await tuttidClient.createWorkspaceFileDirectory(
         input.workspaceID,
         input.path
@@ -45,6 +58,7 @@ export function createDesktopWorkspaceFileManagerAdapter(
       return fileEntryFromDesktop(response.entry);
     },
     async createFile(input): Promise<WorkspaceFileEntry> {
+      requireFilesCapability();
       const response = await tuttidClient.createWorkspaceFile(
         input.workspaceID,
         input.path
@@ -53,12 +67,14 @@ export function createDesktopWorkspaceFileManagerAdapter(
       return fileEntryFromDesktop(response.entry);
     },
     async deleteEntry(input): Promise<void> {
+      requireFilesCapability();
       await tuttidClient.deleteWorkspaceFileEntry(input.workspaceID, {
         kind: input.kind,
         path: input.path
       });
     },
     async moveEntry(input): Promise<WorkspaceFileEntry> {
+      requireFilesCapability();
       const response = await tuttidClient.moveWorkspaceFileEntry(
         input.workspaceID,
         {
@@ -69,6 +85,7 @@ export function createDesktopWorkspaceFileManagerAdapter(
       return fileEntryFromDesktop(response.entry);
     },
     async renameEntry(input): Promise<WorkspaceFileEntry> {
+      requireFilesCapability();
       const response = await tuttidClient.renameWorkspaceFileEntry(
         input.workspaceID,
         {
@@ -78,63 +95,81 @@ export function createDesktopWorkspaceFileManagerAdapter(
       );
       return fileEntryFromDesktop(response.entry);
     },
-    async copyEntriesToClipboard(input): Promise<void> {
-      await hostFilesApi.copyFilesToClipboard(input.paths);
-    },
-    async listOpenWithApplications(input) {
-      return hostFilesApi.listOpenWithApplications(
-        input.workspaceID,
-        input.path
-      );
-    },
-    async openFileWithApplication(input): Promise<void> {
-      await hostFilesApi.openFileWithApplication(
-        input.workspaceID,
-        input.path,
-        input.applicationPath
-      );
-    },
-    async openFileWithOtherApplication(input): Promise<void> {
-      await hostFilesApi.openFileWithOtherApplication(
-        input.workspaceID,
-        input.path,
-        input.applicationPickerPrompt
-      );
-    },
-    async openFileInAppBrowser(input): Promise<void> {
-      const fileUrl = await hostFilesApi.resolveWorkspaceFileFileUrl(
-        input.workspaceID,
-        input.path
-      );
-      const launched = await requestWorkspaceBrowserHostFileLaunch({
-        url: fileUrl,
-        workspaceId: input.workspaceID
-      });
-      if (!launched) {
-        throw new Error("Failed to open file in app browser");
-      }
-    },
-    async openFileInDefaultBrowser(input): Promise<void> {
-      await hostFilesApi.openFileInBrowser(input.workspaceID, input.path);
-    },
-    async openFileInSystemDefault(input): Promise<void> {
-      await hostFilesApi.openFile(input.workspaceID, input.path);
-      dependencies.reportFileOpened?.();
-    },
-    async revealEntry(input): Promise<void> {
-      try {
-        await hostFilesApi.revealWorkspaceFile(input.workspaceID, input.path);
-      } catch (error) {
-        dependencies.notifyRevealFailed(
-          resolveDesktopErrorMessage(error, getLocale())
-        );
-        throw error;
-      }
-    },
+    copyEntriesToClipboard: remote
+      ? undefined
+      : async (input): Promise<void> => {
+          await hostFilesApi.copyFilesToClipboard(input.paths);
+        },
+    listOpenWithApplications: remote
+      ? undefined
+      : (input) =>
+          hostFilesApi.listOpenWithApplications(input.workspaceID, input.path),
+    openFileWithApplication: remote
+      ? undefined
+      : async (input): Promise<void> => {
+          await hostFilesApi.openFileWithApplication(
+            input.workspaceID,
+            input.path,
+            input.applicationPath
+          );
+        },
+    openFileWithOtherApplication: remote
+      ? undefined
+      : async (input): Promise<void> => {
+          await hostFilesApi.openFileWithOtherApplication(
+            input.workspaceID,
+            input.path,
+            input.applicationPickerPrompt
+          );
+        },
+    openFileInAppBrowser: remote
+      ? undefined
+      : async (input): Promise<void> => {
+          const fileUrl = await hostFilesApi.resolveWorkspaceFileFileUrl(
+            input.workspaceID,
+            input.path
+          );
+          const launched = await requestWorkspaceBrowserHostFileLaunch({
+            url: fileUrl,
+            workspaceId: input.workspaceID
+          });
+          if (!launched) {
+            throw new Error("Failed to open file in app browser");
+          }
+        },
+    openFileInDefaultBrowser: remote
+      ? undefined
+      : async (input): Promise<void> => {
+          await hostFilesApi.openFileInBrowser(input.workspaceID, input.path);
+        },
+    openFileInSystemDefault: remote
+      ? undefined
+      : async (input): Promise<void> => {
+          await hostFilesApi.openFile(input.workspaceID, input.path);
+          dependencies.reportFileOpened?.();
+        },
+    revealEntry: remote
+      ? undefined
+      : async (input): Promise<void> => {
+          try {
+            await hostFilesApi.revealWorkspaceFile(
+              input.workspaceID,
+              input.path
+            );
+          } catch (error) {
+            dependencies.notifyRevealFailed(
+              resolveDesktopErrorMessage(error, getLocale())
+            );
+            throw error;
+          }
+        },
     async activateFile(
       request: WorkspaceFileManagerFileActivationRequest,
       workspaceID: string
     ): Promise<WorkspaceFileManagerHostFileActivationResult> {
+      if (!filesEnabled) {
+        return { disposition: "unsupported" };
+      }
       if (
         request.target &&
         (await canvasPreview?.openCanvasPreview(request.target, workspaceID))
@@ -143,12 +178,17 @@ export function createDesktopWorkspaceFileManagerAdapter(
         return { disposition: "handled" };
       }
 
+      if (remote) {
+        return { disposition: "unsupported" };
+      }
+
       dependencies.notifyPreviewUnsupportedFallback();
       await hostFilesApi.openFile(workspaceID, request.entry.path);
       dependencies.reportFileOpened?.();
       return { disposition: "handled" };
     },
     async listDirectory(input): Promise<WorkspaceFileDirectoryListing> {
+      requireFilesCapability();
       const response = await tuttidClient.listWorkspaceFileDirectory(
         input.workspaceID,
         { includeHidden: input.includeHidden, path: input.path }
@@ -161,6 +201,7 @@ export function createDesktopWorkspaceFileManagerAdapter(
       };
     },
     async listRecentEntries(input): Promise<WorkspaceFileDirectoryListing> {
+      requireFilesCapability();
       const response = await tuttidClient.listWorkspaceRecentFiles(
         input.workspaceID,
         { limit: input.limit }
@@ -172,16 +213,25 @@ export function createDesktopWorkspaceFileManagerAdapter(
         workspaceID: response.workspaceId
       };
     },
-    readPreviewFile(workspaceID: string, path: string): Promise<Uint8Array> {
-      return hostFilesApi.readPreviewFile(workspaceID, path);
+    async readPreviewFile(
+      workspaceID: string,
+      path: string
+    ): Promise<Uint8Array> {
+      requireFilesCapability();
+      return readDesktopWorkspacePreview({
+        hostFilesApi,
+        path,
+        runtimeApi: dependencies.runtimeApi,
+        tuttidClient,
+        workspaceId: workspaceID
+      });
     },
-    resolveDroppedPaths(
-      dataTransfer: Pick<DataTransfer, "files" | "items">
-    ): string[] {
-      return extractDesktopDroppedPaths(dataTransfer, (files) =>
-        platformApi.resolveDroppedPaths(files)
-      );
-    },
+    resolveDroppedPaths: remote
+      ? undefined
+      : (dataTransfer: Pick<DataTransfer, "files" | "items">): string[] =>
+          extractDesktopDroppedPaths(dataTransfer, (files) =>
+            platformApi.resolveDroppedPaths(files)
+          ),
     resolveErrorMessage(
       error: unknown,
       overrides?: Record<string, string>
@@ -189,6 +239,7 @@ export function createDesktopWorkspaceFileManagerAdapter(
       return resolveDesktopErrorMessage(error, getLocale(), overrides);
     },
     async search(input): Promise<WorkspaceFileSearchResult> {
+      requireFilesCapability();
       const response = await tuttidClient.searchWorkspaceFiles(
         input.workspaceID,
         {
@@ -212,30 +263,33 @@ export function createDesktopWorkspaceFileManagerAdapter(
         workspaceID: response.workspaceId
       };
     },
-    async importFiles(
-      workspaceID: string,
-      targetDirectoryPath: string
-    ): Promise<WorkspaceFileManagerHostActionResult> {
-      const sourcePaths = await hostFilesApi.selectUploadFiles();
-      return uploadSourcePaths(
-        tuttidClient,
-        workspaceID,
-        targetDirectoryPath,
-        sourcePaths
-      );
-    },
-    async importPaths(
-      workspaceID: string,
-      targetDirectoryPath: string,
-      sourcePaths: string[]
-    ): Promise<WorkspaceFileManagerHostActionResult> {
-      return uploadSourcePaths(
-        tuttidClient,
-        workspaceID,
-        targetDirectoryPath,
-        sourcePaths
-      );
-    }
+    importFiles: remote
+      ? undefined
+      : async (
+          workspaceID: string,
+          targetDirectoryPath: string
+        ): Promise<WorkspaceFileManagerHostActionResult> => {
+          const sourcePaths = await hostFilesApi.selectUploadFiles();
+          return uploadSourcePaths(
+            tuttidClient,
+            workspaceID,
+            targetDirectoryPath,
+            sourcePaths
+          );
+        },
+    importPaths: remote
+      ? undefined
+      : async (
+          workspaceID: string,
+          targetDirectoryPath: string,
+          sourcePaths: string[]
+        ): Promise<WorkspaceFileManagerHostActionResult> =>
+          uploadSourcePaths(
+            tuttidClient,
+            workspaceID,
+            targetDirectoryPath,
+            sourcePaths
+          )
   };
 }
 

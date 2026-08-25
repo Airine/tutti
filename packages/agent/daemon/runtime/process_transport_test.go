@@ -6,9 +6,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
+
+const localProcessOutputHelperEnv = "TUTTI_TEST_LOCAL_PROCESS_OUTPUT_HELPER"
 
 func TestLocalProcessTransportOutlivesStartContext(t *testing.T) {
 	catPath, err := exec.LookPath("cat")
@@ -32,26 +35,12 @@ func TestLocalProcessTransportOutlivesStartContext(t *testing.T) {
 		t.Fatalf("send after start context cancel: %v", err)
 	}
 
-	done := make(chan ProcessFrame, 1)
-	errs := make(chan error, 1)
-	go func() {
-		frame, err := conn.Recv()
-		if err != nil {
-			errs <- err
-			return
-		}
-		done <- frame
-	}()
-
-	select {
-	case frame := <-done:
-		if string(frame.Stdout) != "hello\n" {
-			t.Fatalf("stdout = %q, want echo", string(frame.Stdout))
-		}
-	case err := <-errs:
+	frame, err := conn.Recv()
+	if err != nil {
 		t.Fatalf("recv after start context cancel: %v", err)
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for process stdout")
+	}
+	if string(frame.Stdout) != "hello\n" {
+		t.Fatalf("stdout = %q, want echo", string(frame.Stdout))
 	}
 }
 
@@ -114,6 +103,49 @@ func TestLocalProcessTransportCloseKillsProcessAfterGracefulShutdownFails(t *tes
 	}
 }
 
+func TestLocalProcessTransportDrainsFastProcessOutputBeforeExit(t *testing.T) {
+	payload := localProcessOutputHelperPayload()
+	conn, err := NewLocalProcessTransport().Start(context.Background(), ProcessSpec{
+		Command: []string{os.Args[0], "-test.run=^TestLocalProcessTransportOutputHelper$"},
+		Env:     []string{localProcessOutputHelperEnv + "=1"},
+	})
+	if err != nil {
+		t.Fatalf("start transport: %v", err)
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+
+	var stdout strings.Builder
+	for {
+		frame, err := conn.Recv()
+		if err != nil {
+			t.Fatalf("recv process output: %v", err)
+		}
+		stdout.Write(frame.Stdout)
+		if frame.ExitCode == nil {
+			continue
+		}
+		if *frame.ExitCode != 0 {
+			t.Fatalf("exit code = %d, want 0", *frame.ExitCode)
+		}
+		break
+	}
+	if got := stdout.String(); got != payload {
+		t.Fatalf("stdout length = %d, want complete %d-byte payload", len(got), len(payload))
+	}
+}
+
+func TestLocalProcessTransportOutputHelper(_ *testing.T) {
+	if os.Getenv(localProcessOutputHelperEnv) != "1" {
+		return
+	}
+	if _, err := os.Stdout.WriteString(localProcessOutputHelperPayload()); err != nil {
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
 func TestProcessStartEnvDiagnosticsSummarizesFinalPath(t *testing.T) {
 	tuttiBin := filepath.Join(string(os.PathSeparator), "Users", "Sun", ".tutti", "bin")
 	managedBin := filepath.Join(string(os.PathSeparator), "managed", "node", "bin")
@@ -151,32 +183,22 @@ func TestProcessStartEnvDiagnosticsSummarizesFinalPath(t *testing.T) {
 
 func receiveRuntimeStdoutFrame(t *testing.T, conn ProcessConnection) ProcessFrame {
 	t.Helper()
-	deadline := time.After(2 * time.Second)
 	for {
-		done := make(chan ProcessFrame, 1)
-		errs := make(chan error, 1)
-		go func() {
-			frame, err := conn.Recv()
-			if err != nil {
-				errs <- err
-				return
-			}
-			done <- frame
-		}()
-		select {
-		case frame := <-done:
-			if len(frame.Stdout) > 0 {
-				return frame
-			}
-			if frame.ExitCode != nil {
-				t.Fatalf("process exited before stdout, exit code %d", *frame.ExitCode)
-			}
-		case err := <-errs:
+		frame, err := conn.Recv()
+		if err != nil {
 			t.Fatalf("recv stdout: %v", err)
-		case <-deadline:
-			t.Fatal("timed out waiting for process stdout")
+		}
+		if len(frame.Stdout) > 0 {
+			return frame
+		}
+		if frame.ExitCode != nil {
+			t.Fatalf("process exited before stdout, exit code %d", *frame.ExitCode)
 		}
 	}
+}
+
+func localProcessOutputHelperPayload() string {
+	return strings.Repeat("fast-process-output\n", 4096)
 }
 
 func writeRuntimeExecutable(t *testing.T, path string, contents string) {

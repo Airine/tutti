@@ -6,16 +6,21 @@ import type { AppUpdateService } from "../update/appUpdateService";
 import { createAppUpdateAccess } from "../update/appUpdateAccess";
 import { registerDesktopIpcHandler } from "./handle";
 
-export function registerUpdateIpc(updateService: AppUpdateService): void {
+export function registerUpdateIpc(
+  updateService: AppUpdateService,
+  options: { allowRendererConfiguration?: boolean } = {}
+): void {
   const access = createAppUpdateAccess(updateService);
 
   registerDesktopIpcHandler(desktopIpcChannels.update.getState, () =>
     access.getState()
   );
-  registerDesktopIpcHandler(
-    desktopIpcChannels.update.configure,
-    (_event, payload: ConfigureAppUpdatesInput) => access.configure(payload)
-  );
+  if (options.allowRendererConfiguration !== false) {
+    registerDesktopIpcHandler(
+      desktopIpcChannels.update.configure,
+      (_event, payload: ConfigureAppUpdatesInput) => access.configure(payload)
+    );
+  }
   registerDesktopIpcHandler(desktopIpcChannels.update.check, () =>
     access.checkForUpdates()
   );

@@ -6,6 +6,7 @@ import type {
   WorkspaceAgentProvider
 } from "@tutti-os/client-tuttid-ts";
 import type { DesktopRuntimeApi } from "@preload/types";
+import type { DesktopAgentEnvironmentIssueReport } from "@shared/contracts/ipc.ts";
 import { AgentProviderLoginInitiatedReporter } from "../../../analytics/reporters/agent-provider-login-initiated/agentProviderLoginInitiatedReporter.ts";
 import { AgentProviderLoginResultReporter } from "../../../analytics/reporters/agent-provider-login-result/agentProviderLoginResultReporter.ts";
 import { AgentProviderReadyReporter } from "../../../analytics/reporters/agent-provider-ready/agentProviderReadyReporter.ts";
@@ -55,6 +56,9 @@ export interface DesktopAgentProviderStatusServiceDependencies {
   tuttidClient: TuttidClient;
   reporterNow?: () => number;
   reporterService?: Pick<IReporterService, "trackEvents">;
+  remoteDiagnosticsReporter?: (
+    report: DesktopAgentEnvironmentIssueReport
+  ) => Promise<void>;
   diagnosticsConsentStore?: DiagnosticsConsentStore;
   requestTimeoutMs?: number;
   runtimeApi?: Pick<DesktopRuntimeApi, "logRendererDiagnostic">;
@@ -931,12 +935,21 @@ export class DesktopAgentProviderStatusService implements IAgentProviderStatusSe
       return;
     }
     try {
-      await new AgentEnvIssueReportedReporter(buildEnvIssueParams(status), {
-        now: this.dependencies.reporterNow,
-        reporterService: createOptionalReporterService(
-          this.dependencies.reporterService
-        )
-      }).report();
+      const params = buildEnvIssueParams(status);
+      if (this.dependencies.remoteDiagnosticsReporter) {
+        await this.dependencies.remoteDiagnosticsReporter({
+          ...params,
+          consentGiven: true,
+          clientTimestamp: (this.dependencies.reporterNow ?? Date.now)()
+        });
+      } else {
+        await new AgentEnvIssueReportedReporter(params, {
+          now: this.dependencies.reporterNow,
+          reporterService: createOptionalReporterService(
+            this.dependencies.reporterService
+          )
+        }).report();
+      }
     } catch {
       // Analytics must not block agent provider actions.
     }

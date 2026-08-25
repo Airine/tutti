@@ -26,6 +26,7 @@ export const appCenterWorkbenchContributionFactory: DesktopWorkbenchContribution
   {
     id: "workspace-app-center",
     order: 18,
+    requiredRemoteCapability: null,
     create(context) {
       return context.browserApi
         ? createWorkspaceAppCenterContribution({

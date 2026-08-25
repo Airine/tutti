@@ -17,6 +17,7 @@ tags:
     description: Public local capability protocol for the bundled CLI and future approved local integrations. Command metadata is machine-readable protocol data; command execution remains authorized by the daemon bearer token and filtered by daemon-owned context.
   - name: preferences
   - name: workspace
+  - name: managed-model-provider
   - name: terminal
   - name: agent-session
   - name: agent-target
@@ -695,6 +696,137 @@ paths:
           $ref: "#/components/responses/WorkspaceOperationError"
         "503":
           $ref: "#/components/responses/ServiceUnavailableError"
+  /v1/workspaces/{workspaceID}/managed-model-providers:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listManagedModelProviders
+      tags:
+        - managed-model-provider
+      summary: List managed model provider configurations for one workspace
+      responses:
+        "200":
+          description: Managed model provider configurations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManagedModelProviderListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedError"
+        "502":
+          $ref: "#/components/responses/ManagedCredentialsError"
+        "503":
+          $ref: "#/components/responses/ManagedCredentialsError"
+  /v1/workspaces/{workspaceID}/managed-model-providers/{providerID}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/ManagedModelProviderID"
+    put:
+      operationId: putManagedModelProvider
+      tags:
+        - managed-model-provider
+      summary: Create or update one managed model provider configuration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutManagedModelProviderRequest"
+      responses:
+        "200":
+          description: Managed model provider configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManagedModelProviderResponse"
+        "400":
+          $ref: "#/components/responses/ManagedCredentialsError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedError"
+        "503":
+          $ref: "#/components/responses/ManagedCredentialsError"
+    delete:
+      operationId: deleteManagedModelProvider
+      tags:
+        - managed-model-provider
+      summary: Delete one managed model provider configuration
+      responses:
+        "200":
+          description: Managed model provider configuration deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManagedModelProviderOperationResponse"
+        "400":
+          $ref: "#/components/responses/ManagedCredentialsError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedError"
+        "503":
+          $ref: "#/components/responses/ManagedCredentialsError"
+  /v1/workspaces/{workspaceID}/managed-model-providers/{providerID}/models:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/ManagedModelProviderID"
+    post:
+      operationId: listManagedModelProviderModels
+      tags:
+        - managed-model-provider
+      summary: Discover models from one managed model provider
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListManagedModelProviderModelsRequest"
+      responses:
+        "200":
+          description: Managed model provider models
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManagedModelProviderModelsResponse"
+        "400":
+          $ref: "#/components/responses/ManagedCredentialsError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedError"
+        "409":
+          $ref: "#/components/responses/ManagedCredentialsError"
+        "503":
+          $ref: "#/components/responses/ManagedCredentialsError"
+  /v1/workspaces/{workspaceID}/managed-model-providers/{providerID}/test:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/ManagedModelProviderID"
+    post:
+      operationId: testManagedModelProvider
+      tags:
+        - managed-model-provider
+      summary: Test one saved managed model provider configuration
+      responses:
+        "200":
+          description: Managed model provider configuration is usable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManagedModelProviderOperationResponse"
+        "400":
+          $ref: "#/components/responses/ManagedCredentialsError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedError"
+        "409":
+          $ref: "#/components/responses/ManagedCredentialsError"
+        "503":
+          $ref: "#/components/responses/ManagedCredentialsError"
   /v1/workspaces/{workspaceID}/apps:
     parameters:
       - $ref: "#/components/parameters/WorkspaceID"
@@ -2076,6 +2208,7 @@ paths:
       tags:
         - agent-session
       summary: Scan external local agent session history that can be imported into one workspace
+      description: Local runtime only. Fixed-assignment runtimes reject this operation with `agent_session_feature_denied` before daemon-host history discovery.
       requestBody:
         required: false
         content:
@@ -2109,6 +2242,7 @@ paths:
       tags:
         - agent-session
       summary: Import selected external local agent session history into one workspace
+      description: Local runtime only. Fixed-assignment runtimes reject import and register-only requests with `agent_session_feature_denied` before path validation or daemon-host history discovery.
       requestBody:
         required: true
         content:
@@ -2523,6 +2657,7 @@ paths:
           schema:
             type: string
             minLength: 1
+            maxLength: 4096
       responses:
         "200":
           description: Git branches for the working directory
@@ -2530,6 +2665,40 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WorkspaceAgentSessionGitBranchesResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "400":
+          $ref: "#/components/responses/InvalidRequestError"
+        "404":
+          $ref: "#/components/responses/WorkspaceNotFoundError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedError"
+        "502":
+          $ref: "#/components/responses/WorkspaceOperationError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /v1/workspaces/{workspaceID}/git-diff:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: readWorkspaceGitDiff
+      tags:
+        - agent-session
+      summary: Read bounded staged and unstaged changes from the trusted workspace repository root
+      responses:
+        "200":
+          description: Current bounded workspace git changes
+          headers:
+            Cache-Control:
+              description: Workspace source content must not be cached by clients or intermediaries
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceGitDiffResponse"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "400":
@@ -2557,6 +2726,7 @@ paths:
           schema:
             type: string
             minLength: 1
+            maxLength: 4096
       responses:
         "200":
           description: Git patch support status for the working directory
@@ -3623,6 +3793,12 @@ components:
       schema:
         type: string
         minLength: 1
+    ManagedModelProviderID:
+      name: providerID
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/ManagedModelProviderID"
     WorkspaceAppID:
       name: appID
       in: path
@@ -3764,6 +3940,7 @@ components:
         type: integer
         format: int64
         minimum: 0
+        maximum: 9007199254740991
   responses:
     UnauthorizedError:
       description: Bearer token is missing or invalid
@@ -3817,6 +3994,19 @@ components:
                   code: service_unavailable
                   reason: workspace_service_unavailable
                   developerMessage: workspace service is unavailable
+    ManagedCredentialsError:
+      description: Managed model provider operation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+          examples:
+            managedCredentialsError:
+              value:
+                error:
+                  code: managed_credentials_error
+                  reason: invalid_managed_credential_provider
+                  developerMessage: invalid managed credential provider
     WorkspaceNotFoundError:
       description: Workspace id was not found
       content:
@@ -3896,6 +4086,120 @@ components:
                   reason: preferences_operation_failed
                   developerMessage: desktop preferences operation failed
   schemas:
+    ManagedModelProviderID:
+      type: string
+      enum:
+        - agnes
+        - openai
+        - anthropic
+    ManagedModel:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - provider
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        provider:
+          $ref: "#/components/schemas/ManagedModelProviderID"
+    ManagedModelProviderConfig:
+      type: object
+      additionalProperties: false
+      required:
+        - workspaceId
+        - provider
+        - enabled
+        - hasApiKey
+        - models
+        - updatedAt
+      properties:
+        workspaceId:
+          type: string
+        provider:
+          $ref: "#/components/schemas/ManagedModelProviderID"
+        enabled:
+          type: boolean
+        apiKey:
+          type: string
+        hasApiKey:
+          type: boolean
+        baseUrl:
+          type: string
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManagedModel"
+        updatedAt:
+          type: string
+          format: date-time
+    ManagedModelProviderListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - providers
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManagedModelProviderConfig"
+    ManagedModelProviderResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - provider
+      properties:
+        provider:
+          $ref: "#/components/schemas/ManagedModelProviderConfig"
+    ManagedModelProviderModelsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - models
+      properties:
+        models:
+          type: array
+          nullable: true
+          items:
+            $ref: "#/components/schemas/ManagedModel"
+    ManagedModelProviderOperationResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - ok
+      properties:
+        ok:
+          type: boolean
+    PutManagedModelProviderRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - models
+      properties:
+        enabled:
+          type: boolean
+        apiKey:
+          type: string
+          nullable: true
+        baseUrl:
+          type: string
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManagedModel"
+    ListManagedModelProviderModelsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        apiKey:
+          type: string
+          nullable: true
+        baseUrl:
+          type: string
     HealthStatusResponse:
       type: object
       additionalProperties: false
@@ -4719,6 +5023,9 @@ components:
         - codex
         - cursor
         - opencode
+        - pi
+        - penguin
+        - kimi-code
     DesktopAgentDockLayout:
       type: string
       enum:
@@ -4744,6 +5051,12 @@ components:
           $ref: "#/components/schemas/DesktopAgentComposerDefaults"
         opencode:
           $ref: "#/components/schemas/DesktopAgentComposerDefaults"
+        pi:
+          $ref: "#/components/schemas/DesktopAgentComposerDefaults"
+        penguin:
+          $ref: "#/components/schemas/DesktopAgentComposerDefaults"
+        kimi-code:
+          $ref: "#/components/schemas/DesktopAgentComposerDefaults"
     DesktopAgentComposerDefaultsByAgentTarget:
       type: object
       additionalProperties:
@@ -4767,6 +5080,12 @@ components:
         openclaw:
           type: boolean
         opencode:
+          type: boolean
+        pi:
+          type: boolean
+        penguin:
+          type: boolean
+        kimi-code:
           type: boolean
     DesktopFileDefaultOpener:
       type: string
@@ -4826,6 +5145,9 @@ components:
         - tutti-agent
         - cursor
         - opencode
+        - pi
+        - penguin
+        - kimi-code
     AgentTargetSource:
       type: string
       enum:
@@ -5971,9 +6293,11 @@ components:
         cols:
           type: integer
           minimum: 1
+          maximum: 65535
         rows:
           type: integer
           minimum: 1
+          maximum: 65535
         createdAt:
           type: string
           format: date-time
@@ -6026,9 +6350,11 @@ components:
         cols:
           type: integer
           minimum: 1
+          maximum: 65535
         rows:
           type: integer
           minimum: 1
+          maximum: 65535
     ResizeWorkspaceTerminalRequest:
       type: object
       additionalProperties: false
@@ -6039,9 +6365,11 @@ components:
         cols:
           type: integer
           minimum: 1
+          maximum: 65535
         rows:
           type: integer
           minimum: 1
+          maximum: 65535
     WorkspaceTerminalSnapshot:
       type: object
       additionalProperties: false
@@ -6050,14 +6378,20 @@ components:
       properties:
         data:
           type: string
+          description: Compatibility text projection of the terminal snapshot. When bytesBase64 is present, bytesBase64 is the authoritative byte-exact payload.
+        bytesBase64:
+          type: string
+          description: Base64-encoded authoritative raw PTY bytes. Clients must prefer this field over data when it is present.
         fromSeq:
           type: integer
           format: int64
           minimum: 0
+          maximum: 9007199254740991
         toSeq:
           type: integer
           format: int64
           minimum: 0
+          maximum: 9007199254740991
         truncated:
           type: boolean
         updatedAt:
@@ -6072,6 +6406,65 @@ components:
       properties:
         snapshot:
           $ref: "#/components/schemas/WorkspaceTerminalSnapshot"
+    WorkspaceTerminalStreamEventType:
+      type: string
+      enum:
+        - output
+        - state
+        - gap
+        - exit
+        - error
+        - metadata
+    WorkspaceTerminalStreamEvent:
+      type: object
+      additionalProperties: false
+      description: Server-to-client JSON frame sent after the terminal WebSocket upgrade.
+      required:
+        - type
+        - sessionId
+      properties:
+        type:
+          $ref: "#/components/schemas/WorkspaceTerminalStreamEventType"
+        sessionId:
+          type: string
+          minLength: 1
+        data:
+          type: string
+          description: Compatibility text projection for output events. When bytesBase64 is present, bytesBase64 is the authoritative byte-exact payload.
+        bytesBase64:
+          type: string
+          description: Base64-encoded authoritative raw PTY bytes. This field is emitted only for output events; clients must prefer it over data when present.
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        fromSeq:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        toSeq:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        status:
+          $ref: "#/components/schemas/WorkspaceTerminalStatus"
+        error:
+          type: string
+        code:
+          type: integer
+        signal:
+          type: string
+        cwd:
+          type: string
+        profileId:
+          type: string
+        runtimeKind:
+          $ref: "#/components/schemas/WorkspaceTerminalRuntimeKind"
+        title:
+          type: string
     WorkspaceTerminalCloseGuard:
       type: object
       additionalProperties: false
@@ -6108,6 +6501,9 @@ components:
         - hermes
         - openclaw
         - opencode
+        - pi
+        - penguin
+        - kimi-code
     WorkspaceAgentSessionStatus:
       type: string
       enum:
@@ -7563,6 +7959,7 @@ components:
     AgentPromptContentBlock:
       type: object
       additionalProperties: false
+      description: Text is supported in all runtimes. Image, skill, and mention prompt items are Local-runtime features; fixed-assignment runtimes reject them with `agent_session_feature_denied` until an explicit assignment-scoped capability and asset/reference contract exists. Inline image data is base64; each image and the combined inline image data in one request are limited to 20 MiB decoded.
       required:
         - type
       properties:
@@ -7583,6 +7980,8 @@ components:
             - image/webp
         data:
           type: string
+          maxLength: 27962028
+          description: Base64 image bytes. The daemon also enforces a 20 MiB decoded aggregate across all inline images in the request.
         attachmentId:
           type: string
         name:
@@ -7628,6 +8027,42 @@ components:
         - unstaged
         - staged
         - staged-and-unstaged
+    WorkspaceGitDiffStatus:
+      type: string
+      enum:
+        - ready
+        - not-git-repo
+        - too-large
+    WorkspaceGitDiffResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - root
+        - stagedPatch
+        - unstagedPatch
+        - untrackedPaths
+      properties:
+        status:
+          $ref: "#/components/schemas/WorkspaceGitDiffStatus"
+        root:
+          type: string
+          nullable: true
+          maxLength: 4096
+        stagedPatch:
+          type: string
+          maxLength: 1048576
+        unstagedPatch:
+          type: string
+          maxLength: 1048576
+        untrackedPaths:
+          type: array
+          maxItems: 1000
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 4096
     WorkspaceGitPatchRequest:
       type: object
       additionalProperties: false
@@ -7638,9 +8073,11 @@ components:
         cwd:
           type: string
           minLength: 1
+          maxLength: 4096
         diff:
           type: string
           minLength: 1
+          maxLength: 2097152
         revert:
           type: boolean
         atomic:

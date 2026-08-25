@@ -9,8 +9,10 @@ const source = readFileSync(
   "utf8"
 );
 
-test("workspace account menu is gated by Tutti Agent Switch", () => {
+test("workspace account menu is gated by Local runtime and Tutti Agent Switch", () => {
   assert.match(source, /useWorkspaceSettingsService/);
+  assert.match(source, /isWorkspaceWorkbenchLocalFeatureEnabled/);
+  assert.match(source, /workbenchHostService\.getRuntimeAccess\(\)/);
   assert.match(
     source,
     /workspaceSettingsState\.tuttiAgentSwitchEnabled !== true[\s\S]*return null/

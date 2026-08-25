@@ -62,6 +62,11 @@ import { formatWorkspaceSettingsBytes } from "../workspaceSettingsFormat.ts";
 import { createWorkspaceSettingsStore } from "./workspaceSettingsStore.ts";
 import { writeDeveloperPanelVisible } from "./developerPanelVisibility.ts";
 import { writeTuttiAgentSwitchEnabled } from "../tuttiAgentSwitchPreference.ts";
+import {
+  isWorkspaceWorkbenchLocalFeatureEnabled,
+  isWorkspaceWorkbenchSettingsSectionEnabled,
+  type WorkspaceWorkbenchRuntimeAccess
+} from "../workspaceWorkbenchRuntimeAccess.ts";
 import type {
   WorkspaceManagedModel,
   WorkspaceManagedModelProviderConfig,
@@ -78,7 +83,13 @@ const managedModelProviderIDs: WorkspaceManagedModelProviderID[] = [
 
 export interface WorkspaceSettingsServiceDependencies {
   client: DesktopWorkspaceSettingsClient;
+  runtimeAccess?: WorkspaceWorkbenchRuntimeAccess;
 }
+
+const localWorkspaceSettingsRuntimeAccess = {
+  remoteCapabilities: [],
+  runtimeMode: "local"
+} as const satisfies WorkspaceWorkbenchRuntimeAccess;
 
 export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   readonly _serviceBrand: undefined;
@@ -93,6 +104,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
     "refreshCatalog"
   > | null;
   private readonly reporterNow?: () => number;
+  private readonly runtimeAccess: WorkspaceWorkbenchRuntimeAccess;
   private logsLoadSequence = 0;
 
   constructor(
@@ -112,6 +124,12 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
     this.reporterService = reporterService;
     this.appCenterService = appCenterService;
     this.reporterNow = reporterNow;
+    this.runtimeAccess =
+      dependencies.runtimeAccess ?? localWorkspaceSettingsRuntimeAccess;
+    if (!this.localFeaturesEnabled) {
+      this.store.developerPanelVisible = false;
+      this.store.tuttiAgentSwitchEnabled = false;
+    }
   }
 
   openPanel(
@@ -119,13 +137,14 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
     options?: WorkspaceSettingsOpenOptions
   ): void {
     this.syncWorkspace(workspace);
-    const managedModelsRequested = options?.pane === "managed-models";
+    const managedModelsRequested =
+      this.localFeaturesEnabled && options?.pane === "managed-models";
     if (managedModelsRequested) {
       this.store.activeSection = "apps";
     } else if (options?.section) {
-      this.store.activeSection = options.section;
+      this.store.activeSection = this.resolveSection(options.section);
     }
-    if (options?.anchor) {
+    if (this.localFeaturesEnabled && options?.anchor) {
       this.store.activeSection = "agent";
       this.store.generalFocusAnchor = options.anchor;
       this.store.generalFocusRequestID += 1;
@@ -139,8 +158,10 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
 
     if (!wasOpen) {
       this.reportSettingsOpened();
-      void this.refreshDeveloperLogs();
-      void this.refreshManagedModelProviders();
+      if (this.localFeaturesEnabled) {
+        void this.refreshDeveloperLogs();
+        void this.refreshManagedModelProviders();
+      }
     } else if (this.store.activeSection === "apps") {
       void this.refreshManagedModelProviders();
     }
@@ -151,26 +172,32 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   checkComputerUseStatus() {
+    this.assertLocalFeature();
     return this.dependencies.client.checkComputerUseStatus();
   }
 
   installComputerUse() {
+    this.assertLocalFeature();
     return this.dependencies.client.installComputerUse();
   }
 
   uninstallComputerUse() {
+    this.assertLocalFeature();
     return this.dependencies.client.uninstallComputerUse();
   }
 
   grantComputerUsePermissions() {
+    this.assertLocalFeature();
     return this.dependencies.client.grantComputerUsePermissions();
   }
 
   startComputerUsePermissionGrant() {
+    this.assertLocalFeature();
     return this.dependencies.client.startComputerUsePermissionGrant();
   }
 
   getComputerUsePermissionGrantStatus() {
+    this.assertLocalFeature();
     return this.dependencies.client.getComputerUsePermissionGrantStatus();
   }
 
@@ -179,6 +206,9 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
     event: string;
     level?: "debug" | "error" | "info" | "warn";
   }): void {
+    if (!this.localFeaturesEnabled) {
+      return;
+    }
     void this.dependencies.client
       .logComputerUsePermissionDiagnostic({
         details: input.details,
@@ -192,10 +222,12 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   openComputerUsePermissionSettings(
     pane: DesktopComputerUsePermissionPane
   ): Promise<void> {
+    this.assertLocalFeature();
     return this.dependencies.client.openComputerUsePermissionSettings(pane);
   }
 
   restartComputerUseDriver(input?: DesktopComputerUseRestartDriverInput) {
+    this.assertLocalFeature();
     return this.dependencies.client.restartComputerUseDriver(input);
   }
 
@@ -205,28 +237,28 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
       this.store.activeSection = "general";
       this.store.generalFocusAnchor = null;
       this.store.generalFocusRequestID = 0;
-      this.store.managedModels.providers = [];
-      this.store.managedModels.draft = null;
-      this.store.managedModels.feedback = {};
-      this.store.managedModels.detectingProvider = null;
-      this.store.managedModels.focusedProvider = null;
-      this.store.managedModels.focusRequestID = 0;
+      this.resetManagedModelState();
     }
   }
 
   selectSection(sectionID: WorkspaceSettingsSectionID): void {
-    if (this.store.activeSection === sectionID) {
+    const resolvedSection = this.resolveSection(sectionID);
+    if (this.store.activeSection === resolvedSection) {
       return;
     }
 
-    this.store.activeSection = sectionID;
-    this.reportSettingsSectionSwitched(sectionID);
-    if (sectionID === "apps") {
+    this.store.activeSection = resolvedSection;
+    this.reportSettingsSectionSwitched(resolvedSection);
+    if (resolvedSection === "apps") {
       void this.refreshManagedModelProviders();
     }
   }
 
   setDeveloperPanelVisible(visible: boolean): void {
+    if (!this.localFeaturesEnabled) {
+      this.store.developerPanelVisible = false;
+      return;
+    }
     if (this.store.developerPanelVisible === visible) {
       return;
     }
@@ -243,6 +275,10 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   setTuttiAgentSwitchEnabled(enabled: boolean): void {
+    if (!this.localFeaturesEnabled) {
+      this.store.tuttiAgentSwitchEnabled = false;
+      return;
+    }
     if (this.store.tuttiAgentSwitchEnabled === enabled) {
       return;
     }
@@ -281,6 +317,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   async changeDefaultAgentProvider(
     provider: DesktopDefaultAgentProvider
   ): Promise<void> {
+    this.assertLocalFeature();
     if (
       this.desktopPreferences.store.defaultAgentProvider === provider ||
       this.desktopPreferences.store.changingDefaultAgentProvider === provider
@@ -302,6 +339,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   async changeAgentConversationDetailMode(
     mode: DesktopAgentConversationDetailMode
   ): Promise<void> {
+    this.assertLocalFeature();
     if (
       this.desktopPreferences.store.agentConversationDetailMode === mode ||
       this.desktopPreferences.store.changingAgentConversationDetailMode === mode
@@ -323,6 +361,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   async changeBrowserUseConnectionMode(
     mode: DesktopBrowserUseConnectionMode
   ): Promise<void> {
+    this.assertLocalFeature();
     if (
       this.desktopPreferences.store.browserUseConnectionMode === mode ||
       this.desktopPreferences.store.changingBrowserUseConnectionMode === mode
@@ -429,6 +468,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async changeFeatureFlags(flags: DesktopFeatureFlags): Promise<void> {
+    this.assertLocalFeature();
     if (
       desktopFeatureFlagsEqual(
         this.desktopPreferences.store.featureFlags,
@@ -457,6 +497,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   async changeWorkbenchShortcuts(
     shortcuts: DesktopWorkbenchShortcuts
   ): Promise<void> {
+    this.assertLocalFeature();
     if (
       desktopWorkbenchShortcutsEqual(
         this.desktopPreferences.store.workbenchShortcuts,
@@ -523,6 +564,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async changeUpdatePolicy(policy: DesktopUpdatePolicy): Promise<void> {
+    this.assertLocalFeature();
     if (
       this.desktopPreferences.store.updatePolicy === policy ||
       this.desktopPreferences.store.changingUpdatePolicy === policy
@@ -542,6 +584,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async changeUpdateChannel(channel: DesktopUpdateChannel): Promise<void> {
+    this.assertLocalFeature();
     if (
       this.desktopPreferences.store.updateChannel === channel ||
       this.desktopPreferences.store.changingUpdateChannel === channel
@@ -563,6 +606,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   async changeAppCatalogChannel(
     channel: DesktopAppCatalogChannel
   ): Promise<void> {
+    this.assertLocalFeature();
     if (
       this.desktopPreferences.store.appCatalogChannel === channel ||
       this.desktopPreferences.store.changingAppCatalogChannel === channel
@@ -589,6 +633,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async changeShowAppDeveloperSources(show: boolean): Promise<void> {
+    this.assertLocalFeature();
     if (
       this.desktopPreferences.store.showAppDeveloperSources === show ||
       this.desktopPreferences.store.changingShowAppDeveloperSources === show
@@ -608,6 +653,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async changeEnableCursorAgent(enable: boolean): Promise<void> {
+    this.assertLocalFeature();
     if (
       this.desktopPreferences.store.enableCursorAgent === enable ||
       this.desktopPreferences.store.changingEnableCursorAgent === enable
@@ -627,6 +673,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async changeEnableOpenCodeAgent(enable: boolean): Promise<void> {
+    this.assertLocalFeature();
     if (
       this.desktopPreferences.store.enableOpenCodeAgent === enable ||
       this.desktopPreferences.store.changingEnableOpenCodeAgent === enable
@@ -646,6 +693,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async clearDeveloperLogs(): Promise<void> {
+    this.assertLocalFeature();
     if (this.store.developerLogs.clearing) {
       return;
     }
@@ -674,6 +722,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async clearConversationHistory(): Promise<void> {
+    this.assertLocalFeature();
     const workspaceID = this.store.workspaceID;
     if (!workspaceID || this.store.developerLogs.clearingConversationHistory) {
       return;
@@ -704,6 +753,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async exportDeveloperLogs(): Promise<void> {
+    this.assertLocalFeature();
     if (this.store.developerLogs.exporting) {
       return;
     }
@@ -735,14 +785,21 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   openLogDirectory(): Promise<void> {
+    this.assertLocalFeature();
     return this.dependencies.client.openLogDirectory();
   }
 
   openLogFile(kind: DesktopDeveloperLogKind): Promise<void> {
+    this.assertLocalFeature();
     return this.dependencies.client.openLogFile(kind);
   }
 
   async refreshDeveloperLogs(): Promise<void> {
+    if (!this.localFeaturesEnabled) {
+      this.store.developerLogs.loading = false;
+      this.store.developerLogs.logs = null;
+      return;
+    }
     const sequence = this.startDeveloperLogsLoad();
 
     try {
@@ -762,6 +819,10 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   async refreshManagedModelProviders(): Promise<void> {
+    if (!this.localFeaturesEnabled) {
+      this.resetManagedModelState();
+      return;
+    }
     const workspaceID = this.store.workspaceID;
     if (!workspaceID || this.store.managedModels.loading) {
       return;
@@ -789,6 +850,9 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
     providerID: WorkspaceManagedModelProviderID,
     patch: Partial<WorkspaceManagedModelProviderDraft>
   ): void {
+    if (!this.localFeaturesEnabled) {
+      return;
+    }
     this.store.managedModels.providers = this.store.managedModels.providers.map(
       (provider) =>
         provider.provider === providerID ? { ...provider, ...patch } : provider
@@ -799,6 +863,9 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   beginManagedModelProviderDraft(
     provider: WorkspaceManagedModelProviderID
   ): void {
+    if (!this.localFeaturesEnabled) {
+      return;
+    }
     const alreadyConfigured = this.store.managedModels.providers.some(
       (candidate) => candidate.provider === provider
     );
@@ -812,6 +879,9 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   updateManagedModelDraft(
     patch: Partial<WorkspaceManagedModelProviderDraft>
   ): void {
+    if (!this.localFeaturesEnabled) {
+      return;
+    }
     const draft = this.store.managedModels.draft;
     if (!draft) {
       return;
@@ -821,10 +891,14 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   }
 
   cancelManagedModelProviderDraft(): void {
+    if (!this.localFeaturesEnabled) {
+      return;
+    }
     this.store.managedModels.draft = null;
   }
 
   async saveManagedModelDraft(): Promise<void> {
+    this.assertLocalFeature();
     const workspaceID = this.store.workspaceID;
     const draft = this.store.managedModels.draft;
     if (!workspaceID || !draft || this.store.managedModels.savingProvider) {
@@ -860,6 +934,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
     providerID: WorkspaceManagedModelProviderID,
     enabled: boolean
   ): Promise<void> {
+    this.assertLocalFeature();
     const workspaceID = this.store.workspaceID;
     const target = this.store.managedModels.providers.find(
       (provider) => provider.provider === providerID
@@ -902,6 +977,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   async saveManagedModelProvider(
     provider: WorkspaceManagedModelProviderDraft
   ): Promise<void> {
+    this.assertLocalFeature();
     const workspaceID = this.store.workspaceID;
     if (!workspaceID || this.store.managedModels.savingProvider) {
       return;
@@ -934,6 +1010,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   async removeManagedModelProvider(
     providerID: WorkspaceManagedModelProviderID
   ): Promise<void> {
+    this.assertLocalFeature();
     const workspaceID = this.store.workspaceID;
     if (!workspaceID || this.store.managedModels.deletingProvider) {
       return;
@@ -959,6 +1036,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   async testManagedModelProvider(
     providerID: WorkspaceManagedModelProviderID
   ): Promise<void> {
+    this.assertLocalFeature();
     const workspaceID = this.store.workspaceID;
     if (!workspaceID || this.store.managedModels.testingProvider) {
       return;
@@ -981,6 +1059,7 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
   async detectManagedModelProviderModels(
     providerID: WorkspaceManagedModelProviderID
   ): Promise<void> {
+    this.assertLocalFeature();
     const workspaceID = this.store.workspaceID;
     if (!workspaceID || this.store.managedModels.detectingProvider) {
       return;
@@ -1018,6 +1097,40 @@ export class WorkspaceSettingsService implements IWorkspaceSettingsService {
     } finally {
       this.store.managedModels.detectingProvider = null;
     }
+  }
+
+  private get localFeaturesEnabled(): boolean {
+    return isWorkspaceWorkbenchLocalFeatureEnabled(this.runtimeAccess);
+  }
+
+  private assertLocalFeature(): void {
+    if (!this.localFeaturesEnabled) {
+      throw new Error("Workspace setting is unavailable in remote mode.");
+    }
+  }
+
+  private resolveSection(
+    sectionID: WorkspaceSettingsSectionID
+  ): WorkspaceSettingsSectionID {
+    if (
+      isWorkspaceWorkbenchSettingsSectionEnabled(this.runtimeAccess, sectionID)
+    ) {
+      return sectionID;
+    }
+    return "general";
+  }
+
+  private resetManagedModelState(): void {
+    this.store.managedModels.deletingProvider = null;
+    this.store.managedModels.detectingProvider = null;
+    this.store.managedModels.draft = null;
+    this.store.managedModels.feedback = {};
+    this.store.managedModels.focusedProvider = null;
+    this.store.managedModels.focusRequestID = 0;
+    this.store.managedModels.loading = false;
+    this.store.managedModels.providers = [];
+    this.store.managedModels.savingProvider = null;
+    this.store.managedModels.testingProvider = null;
   }
 
   private replaceManagedModelProviderDraft(

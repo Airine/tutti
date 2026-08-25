@@ -189,8 +189,15 @@ function createTerminalSessionTransportRuntimeEntry(input: {
     if (event.sessionId !== input.sessionId) {
       return;
     }
-    if (event.status === "detached" || event.status === "exited") {
+    if (
+      event.status === "detached" ||
+      event.status === "exited" ||
+      event.status === "failed"
+    ) {
       attachmentController.markDetached();
+    }
+    if (event.status === "failed") {
+      entry.snapshotCache = null;
     }
     if (
       typeof event.gapStartSeq === "number" ||
@@ -204,6 +211,7 @@ function createTerminalSessionTransportRuntimeEntry(input: {
     if (event.sessionId !== input.sessionId) {
       return;
     }
+    attachmentController.markDetached();
     dispatchOrBuffer(entry.exitListeners, entry.exitBuffer, event);
   });
   const disposeMetadata = input.transport.onMetadata?.((event) => {

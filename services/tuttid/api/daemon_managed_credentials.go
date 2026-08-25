@@ -5,22 +5,10 @@ import (
 	"net/http"
 	"strings"
 
-	managedcredentialsbiz "github.com/tutti-os/tutti/services/tuttid/biz/managedcredentials"
+	tuttigenerated "github.com/tutti-os/tutti/services/tuttid/api/generated"
 	managedcredentialsservice "github.com/tutti-os/tutti/services/tuttid/service/managedcredentials"
 	tuttitypes "github.com/tutti-os/tutti/services/tuttid/types"
 )
-
-type managedProviderRequest struct {
-	Enabled bool                          `json:"enabled"`
-	APIKey  *string                       `json:"apiKey"`
-	BaseURL string                        `json:"baseUrl"`
-	Models  []managedcredentialsbiz.Model `json:"models"`
-}
-
-type managedProviderModelsRequest struct {
-	APIKey  *string `json:"apiKey"`
-	BaseURL string  `json:"baseUrl"`
-}
 
 type managedGrantCreateRequest struct {
 	ContextToken string   `json:"contextToken"`
@@ -57,7 +45,12 @@ func (r daemonRoutes) HandleManagedModelProviders(w http.ResponseWriter, req *ht
 			writeManagedCredentialError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"providers": providers})
+		response, err := generatedManagedProviderListResponse(providers)
+		if err != nil {
+			writeManagedProviderContractResponseError(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, response)
 	default:
 		tuttitypes.WriteMethodNotAllowed(w)
 	}
@@ -71,8 +64,8 @@ func (r daemonRoutes) HandleManagedModelProvider(w http.ResponseWriter, req *htt
 	}
 	switch req.Method {
 	case http.MethodPut:
-		var body managedProviderRequest
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		body, err := decodePutManagedModelProviderRequest(req.Body)
+		if err != nil {
 			writeManagedCredentialError(w, http.StatusBadRequest, "invalid provider payload")
 			return
 		}
@@ -80,21 +73,26 @@ func (r daemonRoutes) HandleManagedModelProvider(w http.ResponseWriter, req *htt
 			WorkspaceID: workspaceID,
 			Provider:    providerID,
 			Enabled:     body.Enabled,
-			APIKey:      body.APIKey,
-			BaseURL:     body.BaseURL,
-			Models:      body.Models,
+			APIKey:      body.ApiKey,
+			BaseURL:     optionalGeneratedString(body.BaseUrl),
+			Models:      managedProviderInputModels(body.Models),
 		})
 		if err != nil {
 			writeManagedCredentialError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"provider": provider})
+		response, err := generatedManagedProviderResponse(provider)
+		if err != nil {
+			writeManagedProviderContractResponseError(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, response)
 	case http.MethodDelete:
 		if err := service.DeleteProvider(req.Context(), workspaceID, providerID); err != nil {
 			writeManagedCredentialError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, tuttigenerated.ManagedModelProviderOperationResponse{Ok: true})
 	default:
 		tuttitypes.WriteMethodNotAllowed(w)
 	}
@@ -118,7 +116,7 @@ func (r daemonRoutes) HandleManagedModelProviderTest(w http.ResponseWriter, req 
 		writeManagedCredentialError(w, status, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, tuttigenerated.ManagedModelProviderOperationResponse{Ok: true})
 }
 
 func (r daemonRoutes) HandleManagedModelProviderModels(w http.ResponseWriter, req *http.Request, workspaceID string, providerID string) {
@@ -131,13 +129,16 @@ func (r daemonRoutes) HandleManagedModelProviderModels(w http.ResponseWriter, re
 		tuttitypes.WriteMethodNotAllowed(w)
 		return
 	}
-	var body managedProviderModelsRequest
-	_ = json.NewDecoder(req.Body).Decode(&body)
+	body, err := decodeListManagedModelProviderModelsRequest(req.Body)
+	if err != nil {
+		writeManagedCredentialError(w, http.StatusBadRequest, "invalid provider models payload")
+		return
+	}
 	result, err := service.ListProviderModels(req.Context(), managedcredentialsservice.ListProviderModelsInput{
 		WorkspaceID: workspaceID,
 		Provider:    providerID,
-		APIKey:      body.APIKey,
-		BaseURL:     body.BaseURL,
+		APIKey:      body.ApiKey,
+		BaseURL:     optionalGeneratedString(body.BaseUrl),
 	})
 	if err != nil {
 		status := http.StatusBadRequest
@@ -147,7 +148,12 @@ func (r daemonRoutes) HandleManagedModelProviderModels(w http.ResponseWriter, re
 		writeManagedCredentialError(w, status, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": result.Models})
+	response, err := generatedManagedProviderModelsResponse(result.Models)
+	if err != nil {
+		writeManagedProviderContractResponseError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (r daemonRoutes) HandleManagedModelGrants(w http.ResponseWriter, req *http.Request, workspaceID string, appID string) {
@@ -305,6 +311,17 @@ func writeManagedCredentialGrantError(w http.ResponseWriter, err error) {
 
 func writeManagedCredentialError(w http.ResponseWriter, status int, message string) {
 	tuttitypes.WriteError(w, status, "managed_credentials_error", strings.ReplaceAll(strings.ToLower(message), " ", "_"), message)
+}
+
+func writeManagedProviderContractResponseError(w http.ResponseWriter) {
+	writeManagedCredentialError(w, http.StatusBadGateway, "managed provider response is invalid")
+}
+
+func optionalGeneratedString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

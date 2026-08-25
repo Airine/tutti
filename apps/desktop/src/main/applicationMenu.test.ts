@@ -77,6 +77,56 @@ test("application menu exposes developer log clearing from Help", async () => {
   ]);
 });
 
+test("application menu omits developer log actions without host handlers", () => {
+  const menu = createApplicationMenuTemplate({ platform: "darwin" });
+  const helpMenu = menu.find((item) => item.label === "Help");
+  assert.ok(helpMenu);
+  assert.ok(Array.isArray(helpMenu.submenu));
+  assert.equal(
+    helpMenu.submenu.some(
+      (item) =>
+        item.label === "Export Service Logs..." ||
+        item.label === "Clear Service Logs..."
+    ),
+    false
+  );
+});
+
+test("application menu can remove native clipboard roles", () => {
+  const menu = createApplicationMenuTemplate({
+    allowClipboard: false,
+    platform: "darwin"
+  });
+  const editMenu = menu.find((item) => item.label === "Edit");
+  assert.ok(editMenu);
+  assert.ok(Array.isArray(editMenu.submenu));
+  assert.equal(
+    editMenu.submenu.some((item) =>
+      ["cut", "copy", "paste", "pasteAndMatchStyle"].includes(String(item.role))
+    ),
+    false
+  );
+  const appMenu = menu.find((item) => item.label === "Tutti");
+  assert.ok(appMenu);
+  assert.ok(Array.isArray(appMenu.submenu));
+  assert.equal(
+    appMenu.submenu.some((item) => item.role === "services"),
+    false
+  );
+});
+
+test("application menu uses the configured enterprise product name", () => {
+  const menu = createApplicationMenuTemplate({
+    applicationName: "Tutti Enterprise",
+    platform: "darwin"
+  });
+  assert.ok(menu.some((item) => item.label === "Tutti Enterprise"));
+  assert.equal(
+    menu.some((item) => item.label === "Tutti"),
+    false
+  );
+});
+
 test("application menu exposes check for updates from the app menu", async () => {
   let checked = false;
   const menu = createApplicationMenuTemplate({
@@ -108,6 +158,7 @@ test("application menu exposes check for updates from the app menu", async () =>
 test("application menu shows an up-to-date dialog after a manual update check", async () => {
   const shownDialogs: MessageBoxOptions[] = [];
   const menu = createApplicationMenuTemplate({
+    applicationName: "Tutti Enterprise",
     checkForUpdates() {
       return {
         currentVersion: "0.0.1-rc.17",
@@ -122,7 +173,7 @@ test("application menu shows an up-to-date dialog after a manual update check", 
     }
   });
 
-  const appMenu = menu.find((item) => item.label === "Tutti");
+  const appMenu = menu.find((item) => item.label === "Tutti Enterprise");
   assert.ok(appMenu);
   assert.ok(Array.isArray(appMenu.submenu));
   const checkItem = appMenu.submenu.find(
@@ -141,9 +192,9 @@ test("application menu shows an up-to-date dialog after a manual update check", 
   assert.deepEqual(shownDialogs, [
     {
       buttons: ["好"],
-      detail: "Tutti 0.0.1-rc.17 是当前的最新版本。",
+      detail: "Tutti Enterprise 0.0.1-rc.17 是当前的最新版本。",
       message: "您使用的就是最新版本！",
-      title: "Tutti",
+      title: "Tutti Enterprise",
       type: "info"
     }
   ]);
@@ -210,6 +261,55 @@ test("application menu routes Command-W through the shortcut close handler", () 
   );
 
   assert.equal(receivedOwnerWindow, ownerWindow);
+});
+
+test("application menu exposes enterprise sign out only when configured", async () => {
+  let signOuts = 0;
+  const menu = createApplicationMenuTemplate({
+    getLocale: () => "zh-CN",
+    platform: "darwin",
+    signOut() {
+      signOuts += 1;
+    }
+  });
+  const appMenu = menu.find((item) => item.label === "Tutti");
+  assert.ok(appMenu);
+  assert.ok(Array.isArray(appMenu.submenu));
+  const signOutItem = appMenu.submenu.find(
+    (item) => item.label === "退出登录并关闭"
+  );
+  assert.ok(signOutItem);
+
+  signOutItem.click?.(
+    {} as Parameters<NonNullable<typeof signOutItem.click>>[0],
+    undefined as Parameters<NonNullable<typeof signOutItem.click>>[1],
+    undefined as unknown as Parameters<NonNullable<typeof signOutItem.click>>[2]
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(signOuts, 1);
+  const localMenu = createApplicationMenuTemplate({ platform: "darwin" });
+  const localAppMenu = localMenu.find((item) => item.label === "Tutti");
+  assert.ok(localAppMenu);
+  assert.ok(Array.isArray(localAppMenu.submenu));
+  assert.equal(
+    localAppMenu.submenu.some((item) => item.label === "Sign Out and Quit"),
+    false
+  );
+});
+
+test("application menu exposes enterprise sign out from File off macOS", () => {
+  const menu = createApplicationMenuTemplate({
+    platform: "win32",
+    signOut() {}
+  });
+  const fileMenu = menu.find((item) => item.label === "File");
+  assert.ok(fileMenu);
+  assert.ok(Array.isArray(fileMenu.submenu));
+  assert.equal(
+    fileMenu.submenu.some((item) => item.label === "Sign Out and Quit"),
+    true
+  );
 });
 
 test("application menu exposes Perf Monitor DevTools when configured", () => {

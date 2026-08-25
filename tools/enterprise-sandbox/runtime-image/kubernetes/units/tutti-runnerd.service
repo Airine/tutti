@@ -1,0 +1,25 @@
+[Unit]
+Description=Tutti Assignment runner
+After=tutti-runtime-images.service tutti-llm-proxy.service tutti-preview.service
+Requires=tutti-runtime-images.service tutti-llm-proxy.service tutti-preview.service
+
+[Service]
+Type=simple
+User=sandbox
+Group=sandbox
+EnvironmentFile=/etc/tutti/runtime.env
+EnvironmentFile=/run/tutti-secrets/runner.env
+ExecStart=/opt/tutti/node/bin/node /opt/tutti/runnerd/server.mjs
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal+console
+StandardError=journal+console
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/workspace /run/tutti-docker
+TasksMax=512
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

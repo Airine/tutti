@@ -8,6 +8,10 @@ import { registerHostWindowIpc } from "./hostWindow";
 import { registerHostWorkspaceIpc } from "./hostWorkspace";
 
 export interface HostIpcDependencies {
+  allowAgentWindows: boolean;
+  allowLocalFiles: boolean;
+  allowNotifications: boolean;
+  allowWindowContentCapture: boolean;
   fileDialogs: Pick<
     DesktopFileDialogAccess,
     | "selectAppArchive"
@@ -28,17 +32,23 @@ export interface HostIpcDependencies {
 
 export function registerHostIpc(deps: HostIpcDependencies): void {
   registerHostWindowIpc({
+    allowAgentWindows: deps.allowAgentWindows,
+    allowContentCapture: deps.allowWindowContentCapture,
     workspaceLaunch: deps.workspaceLaunch
   });
-  registerHostNotificationsIpc({
-    workspaceLaunch: deps.workspaceLaunch
-  });
+  if (deps.allowNotifications) {
+    registerHostNotificationsIpc({
+      workspaceLaunch: deps.workspaceLaunch
+    });
+  }
   registerHostWorkspaceIpc({
     openWorkspaceAppFolder: deps.openWorkspaceAppFolder,
     workspaceLaunch: deps.workspaceLaunch
   });
-  registerHostFilesIpc({
-    fileDialogs: deps.fileDialogs,
-    workspaceFileIconCache: deps.workspaceFileIconCache
-  });
+  if (deps.allowLocalFiles) {
+    registerHostFilesIpc({
+      fileDialogs: deps.fileDialogs,
+      workspaceFileIconCache: deps.workspaceFileIconCache
+    });
+  }
 }

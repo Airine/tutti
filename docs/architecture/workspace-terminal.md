@@ -9,8 +9,9 @@ The key architectural decision is:
 - the terminal workbench experience is shared
 - the terminal execution substrate is host-specific
 
-Tutti should run local host terminals. TSH should keep running terminals in its
-managed VM/runtime path.
+Tutti Local runs local host terminals. Enterprise Sandbox fixed-assignment
+composition uses an injected assignment runner backend. TSH should keep running
+terminals in its managed VM/runtime path.
 
 ## Decision Summary
 
@@ -25,22 +26,25 @@ This migration has three parallel goals for the current Tutti landing:
 
 Decisions already made:
 
-| Topic              | Decision                                                                                            |
-| ------------------ | --------------------------------------------------------------------------------------------------- |
-| Shared scope       | Share terminal UI/runtime mechanics, not process execution.                                         |
-| Tutti execution    | Run local pty sessions through `services/tuttid`.                                                   |
-| TSH execution      | Keep VM, guest-agent, relay, room, and collaboration behavior in TSH adapters.                      |
-| Session identity   | A terminal workbench node cannot switch to another `sessionId`. New process means new session/node. |
-| Close semantics    | Close terminates the terminal session; if work is running, ask through close guard first.           |
-| Minimize semantics | Minimize hides the node and keeps the session running.                                              |
-| Agent terminal     | Agent terminal is a specialization/wrapper around terminal, not a branch in terminal core.          |
-| WebGL renderer     | Omit from V1; reserve only a future narrow option if an active host needs it.                       |
-| Drag/drop          | Shared UI exposes a hook; host decides accepted payloads, path mapping, and shell quoting.          |
-| Diagnostics        | Shared package emits product-neutral events; hosts decide logging sinks.                            |
+| Topic                 | Decision                                                                                            |
+| --------------------- | --------------------------------------------------------------------------------------------------- |
+| Shared scope          | Share terminal UI/runtime mechanics, not process execution.                                         |
+| Tutti Local execution | Run local pty sessions through `services/tuttid`.                                                   |
+| Enterprise execution  | Inject an assignment-bound runner PTY backend; never fall back to a Local shell.                    |
+| TSH execution         | Keep VM, guest-agent, relay, room, and collaboration behavior in TSH adapters.                      |
+| Session identity      | A terminal workbench node cannot switch to another `sessionId`. New process means new session/node. |
+| Close semantics       | Close terminates the terminal session; if work is running, ask through close guard first.           |
+| Minimize semantics    | Minimize hides the node and keeps the session running.                                              |
+| Agent terminal        | Agent terminal is a specialization/wrapper around terminal, not a branch in terminal core.          |
+| WebGL renderer        | Omit from V1; reserve only a future narrow option if an active host needs it.                       |
+| Drag/drop             | Shared UI exposes a hook; host decides accepted payloads, path mapping, and shell quoting.          |
+| Diagnostics           | Shared package emits product-neutral events; hosts decide logging sinks.                            |
 
-The current landing stops at the Tutti local-terminal vertical. TSH adoption is
-documented only as a future integration shape, not as work required before this
-branch can be considered complete.
+The user-facing runtime evidence in this document remains the Tutti Local
+terminal vertical. The repository also contains the public Enterprise Sandbox
+execution contracts and assignment-bound terminal adapter, but not a concrete
+private runner transport or production isolation evidence. TSH adoption remains
+a future integration shape.
 
 The Tutti landing now has implementation and verification evidence. Future
 work should reopen these architecture decisions only when implementation or
@@ -51,10 +55,11 @@ runtime evidence exposes a concrete mismatch.
 Both Tutti and TSH are expected to use the shared workbench surface as their
 workspace shell. They differ in where terminal commands actually execute:
 
-| Host  | Product mode                    | Execution authority                                                         |
-| ----- | ------------------------------- | --------------------------------------------------------------------------- |
-| Tutti | personal local-first desktop    | the user's local machine, shell, environment, and default working directory |
-| TSH   | collaborative workspace desktop | the managed VM/runtime and guest-agent terminal stream                      |
+| Host             | Product mode                    | Execution authority                                                         |
+| ---------------- | ------------------------------- | --------------------------------------------------------------------------- |
+| Tutti            | personal local-first desktop    | the user's local machine, shell, environment, and default working directory |
+| Tutti Enterprise | fixed assignment                | the injected assignment runner and workspace container; no Local fallback   |
+| TSH              | collaborative workspace desktop | the managed VM/runtime and guest-agent terminal stream                      |
 
 The shared code should therefore sit above the execution boundary. It should own
 the terminal node experience and state machine, but not the process launcher.
@@ -80,8 +85,42 @@ apps/tsh-desktop terminal adapter
   room/collaboration metadata, runtime-lost projection, and agent/room behavior.
 
 services/tuttid terminal service
-  Local host pty session lifecycle, output replay, snapshots, resize/write,
-  and WebSocket attach for Tutti.
+  Host-selected pty session lifecycle, output replay, snapshots, resize/write,
+  and WebSocket attach. Local composition selects the Local pty backend;
+  fixed-assignment composition requires a runner backend. Service shutdown is
+  a one-way creation barrier: it rejects new creates, waits for every PTY start
+  already in flight, and then reaps the complete registered session set. The
+  manager also reserves active capacity before backend startup and retains only
+  a bounded completion-order window of ended sessions.
+
+Attach replay is linearized with live broadcast under the session mutex. Its
+channel capacity is derived from the retained replay-frame limit plus the
+worst-case gap/metadata/state/exit envelope and live headroom; do not replace
+that relationship with an unrelated fixed buffer size. Each live session also
+accepts at most eight subscribers. A ninth attach fails before allocating its
+replay channel. When a subscriber exhausts its queue, the daemon closes that
+stream and the host reconnects from its last accepted cursor; events are never
+silently dropped. Exit/error is queued before all remaining live subscriber
+channels close, allowing WebSocket handlers to drain the terminal event and
+tear down without waiting for client input.
+
+Runner-backed PTY streams may provide upstream output sequence numbers and a
+gap end marker through the protocol-neutral execution contract. Durable
+fixed-assignment output must provide a positive authoritative runner sequence;
+all sequence/cursor values are bounded by JavaScript's maximum safe integer.
+Missing, non-positive, or oversized values fail closed instead of creating a
+daemon-local cursor that a replacement daemon cannot replay. Local PTYs leave
+those fields unset and continue to use service-local monotonically increasing
+sequence numbers.
+
+Terminal output is a byte stream even though the daemon service currently uses
+Go strings as an opaque in-process byte carrier. The daemon API therefore emits
+`bytesBase64` on every `output` WebSocket event and terminal snapshot; this is
+the authoritative byte-exact value. `data` remains a compatibility text
+projection and clients must not apply both fields for the same sequence.
+Metadata, state, gap, exit, and error events never carry `bytesBase64`. This
+keeps split UTF-8 code points and non-UTF-8 PTY output intact across JSON while
+preserving compatibility with older clients.
 
 tsh desktopd/runtime
   VM, guest-agent, relay, routing, and collaborative terminal execution.
@@ -104,18 +143,19 @@ desktop adapter exist, and the terminal node is a real xterm surface registered
 in `apps/desktop`. Electron runtime passes have verified the local terminal
 path, including the idle and foreground-command close semantics.
 
-| Area                    | State                         | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ----------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Package skeleton        | Done                          | `packages/workspace/terminal` exports contracts, React, workbench, i18n, and CSS entrypoints.                                                                                                                                                                                                                                                                                                                                                                     |
-| TSH quarantine          | Removed                       | The temporary copied TSH terminal renderer source has been deleted after the Tutti V1 shared package surface landed.                                                                                                                                                                                                                                                                                                                                              |
-| Ledger                  | Folded back                   | Durable package-boundary decisions now live in this document instead of a package-internal quarantine ledger.                                                                                                                                                                                                                                                                                                                                                     |
-| Shared contracts        | Done                          | Transport, launch, close guard, diagnostics, link, drop, output transform, limits, theme, and external state contracts exist.                                                                                                                                                                                                                                                                                                                                     |
-| Pure shared helpers     | Done for V1                   | Scrollback, string overlap, dimensions, session projection, link detection, close flow, and screen cache helpers have package-local tests.                                                                                                                                                                                                                                                                                                                        |
-| tuttid HTTP routes      | Implemented for V1            | OpenAPI, generated clients, and handlers exist for list/create/get/terminate/close-guard/resize/snapshot.                                                                                                                                                                                                                                                                                                                                                         |
-| tuttid WebSocket attach | Implemented for V1            | The route now upgrades through a custom route because strict generated handlers do not receive `http.ResponseWriter` and `*http.Request`. It supports `input`, `resize`, `detach`, `ping`, replay after `afterSeq`, live output, and exit/error frames.                                                                                                                                                                                                           |
-| Shared xterm surface    | Runtime verified for Tutti V1 | `TerminalNode` mounts xterm with fit/search/serialize/web-links addons, hydrates from snapshot, attaches by `afterSeq`, writes transport output through a bounded scheduler, queues input until attach, sends resize, exposes find UI with case-sensitive and regex options, routes drops through the host hook, detects URL and file-path links, uses the committed screen-state cache on remount, and has a shared close-guard dialog for direct header closes. |
-| Desktop adapter         | Runtime verified for Tutti V1 | `apps/desktop` registers the terminal node and maps tuttid HTTP/WebSocket APIs into launch, snapshot, write, resize, detach, terminate, close-guard, default workbench close, URL/file link handling, and drop-input contracts. Runtime testing verified launch, requested/default cwd behavior, input/output, minimize, remount, stale-session projection, and close guard.                                                                                      |
-| TSH adapter             | Out of scope for this landing | TSH can adopt the package later, but this plan does not require migrating TSH now.                                                                                                                                                                                                                                                                                                                                                                                |
+| Area                    | State                         | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Package skeleton        | Done                          | `packages/workspace/terminal` exports contracts, React, workbench, i18n, and CSS entrypoints.                                                                                                                                                                                                                                                                                                                                                                             |
+| TSH quarantine          | Removed                       | The temporary copied TSH terminal renderer source has been deleted after the Tutti V1 shared package surface landed.                                                                                                                                                                                                                                                                                                                                                      |
+| Ledger                  | Folded back                   | Durable package-boundary decisions now live in this document instead of a package-internal quarantine ledger.                                                                                                                                                                                                                                                                                                                                                             |
+| Shared contracts        | Done                          | Transport, launch, close guard, diagnostics, link, drop, output transform, limits, theme, and external state contracts exist.                                                                                                                                                                                                                                                                                                                                             |
+| Pure shared helpers     | Done for V1                   | Scrollback, string overlap, dimensions, session projection, link detection, close flow, and screen cache helpers have package-local tests.                                                                                                                                                                                                                                                                                                                                |
+| tuttid HTTP routes      | Implemented for V1            | OpenAPI, generated clients, and handlers exist for list/create/get/terminate/close-guard/resize/snapshot.                                                                                                                                                                                                                                                                                                                                                                 |
+| tuttid WebSocket attach | Implemented for V1            | The route now upgrades through a custom route because strict generated handlers do not receive `http.ResponseWriter` and `*http.Request`. It supports `input`, `resize`, `detach`, `ping`, replay after `afterSeq`, live output, `seq`/`gap` frames, and exit/error frames.                                                                                                                                                                                               |
+| Execution backend seam  | Public adapters implemented   | `TerminalService` requires an explicit backend. Local composition uses `NewLocalTerminalExecutionBackend`; fixed composition uses `RunnerTerminalExecutionBackend`, which binds assignment/session/cwd/size before invoking an injected runner client. `ExecutionBackendRunnerTerminalClient` maps the protocol-neutral `executionbackend.PTYStarter` contract, including optional PTY output `Seq`/`GapEnd` replay metadata. No concrete mTLS runner client is included. |
+| Shared xterm surface    | Runtime verified for Tutti V1 | `TerminalNode` mounts xterm with fit/search/serialize/web-links addons, hydrates from snapshot, attaches by `afterSeq`, writes transport output through a bounded scheduler, queues input until attach, sends resize, exposes find UI with case-sensitive and regex options, routes drops through the host hook, detects URL and file-path links, uses the committed screen-state cache on remount, and has a shared close-guard dialog for direct header closes.         |
+| Desktop adapter         | Runtime verified for Tutti V1 | `apps/desktop` registers the terminal node and maps tuttid HTTP/WebSocket APIs into launch, snapshot, write, resize, detach, terminate, close-guard, default workbench close, URL/file link handling, and drop-input contracts. Runtime testing verified launch, requested/default cwd behavior, input/output, minimize, remount, stale-session projection, and close guard.                                                                                              |
+| TSH adapter             | Out of scope for this landing | TSH can adopt the package later, but this plan does not require migrating TSH now.                                                                                                                                                                                                                                                                                                                                                                                        |
 
 Post-landing follow-up order:
 
@@ -449,11 +489,19 @@ export interface TerminalTransportSnapshotInput {
 }
 
 export interface TerminalSnapshot {
+  bytes?: Uint8Array;
   data: string;
   fromSeq?: number;
   toSeq?: number;
   truncated?: boolean;
   updatedAt?: number;
+}
+
+export interface TerminalDataEvent {
+  bytes?: Uint8Array;
+  data: string;
+  seq?: number;
+  sessionId: string;
 }
 
 export interface TerminalMetadataEvent {
@@ -468,6 +516,14 @@ export interface TerminalMetadataEvent {
 
 The transport may be backed by HTTP plus WebSocket, direct IPC, or another
 host-owned stream. The package should only rely on the interface.
+
+When `bytes` is present on a snapshot or data event, it is authoritative and
+`data` is only the compatibility UTF-8 projection. The shared surface passes
+those byte chunks to xterm as `Uint8Array` values when no string
+`outputTransform` is configured, including separate writes for a code point
+split across transport frames. A host adapter must reject a malformed
+authoritative encoding rather than falling back to `data`, and a sequenced
+frame is projected at most once.
 
 Recommended stream frame semantics for daemon-backed hosts:
 
@@ -570,6 +626,28 @@ The shared package should follow TSH's recovery split:
   treated as live terminals
 - a host may preserve scrollback for display after a session is gone, but that
   is not the same as restoring the process
+
+Replay gaps also break byte-decoder continuity. The renderer clears pending
+output projection, recreates the xterm runtime, and hydrates from a fresh
+snapshot before accepting input again. An authoritative byte snapshot always
+replaces a committed screen cache, even when its compatibility text equals the
+cached text, because the snapshot can end in an incomplete UTF-8 sequence that
+must remain pending until the next byte frame. A `failed` transport state gates
+input just like an `exited` state. Both are terminal for that stable session
+identity: later keystrokes neither queue input nor trigger a hidden reattach.
+Transient attach/write failures keep queued input in FIFO order, leave the
+surface not-ready, and remove an entry only after its transport write succeeds.
+Ready-state writes enter that same queue and share one drain with recovery;
+later input never starts a concurrent transport write that could overtake a
+still-pending or failed entry.
+The session controller retries those failures after a cancelable exponential
+backoff starting at 250 ms and capped at 10 seconds; rapid reconnect-then-detach
+cycles continue the backoff, while 30 seconds of stable readiness resets it.
+Retry timers and hydration attempts carry generations, so release/disposal or a
+newer detach cannot let a stale callback or handshake mark input ready. Every
+recovery that needs a new stream re-enters `TerminalTransport.attach(...)`;
+remote adapters must obtain a fresh short-lived stream ticket inside that
+method instead of caching credentials in the shared terminal package.
 
 Tutti should mirror this model for the first implementation. `tuttid` should
 own live local pty sessions and output replay. Workbench snapshots should
@@ -681,6 +759,56 @@ GET    /v1/workspaces/{workspaceID}/terminals/{terminalID}/ws
 
 Tutti should not import TSH VM or routing code. It should treat terminal
 execution as a local desktop capability mediated by tuttid.
+
+## Enterprise fixed-assignment terminal path
+
+Enterprise fixed-assignment composition uses the same public terminal HTTP and
+Workbench contracts, but injects an assignment-bound durable runner backend.
+The runner owns the PTY process; `tuttid` owns the public session state,
+sequence/replay rules, and SQLite recovery projection.
+
+The fixed path differs from Local in deliberate ways:
+
+- PTY start returns an exact opaque runner PTY ID. It is stored only in daemon
+  SQLite and is never included in the OpenAPI session, WebSocket metadata, or
+  logs
+- a new session is not visible until its active runtime row commits
+- output and gap advances compare-and-swap `lastSeq` in SQLite before any
+  subscriber sees the event
+- startup validates assignment metadata and active capacity, prunes ended rows
+  beyond retention, validates bounded output only for the retained set,
+  restores ended sessions replay-only, and attaches active sessions with
+  `(assignmentId, sessionId, ptyId, afterSeq=lastSeq)`
+- daemon shutdown detaches streams without terminating active runner PTYs;
+  explicit terminal close/delete normally terminates the process. A fatal
+  durable write failure is the fail-closed exception: no uncommitted event is
+  published, all terminal streams close, active peer PTYs terminate, and
+  subsequent terminal APIs return service-unavailable until daemon restart
+- Local construction does not use these tables and retains its existing
+  terminate-on-daemon-close behavior
+
+`afterSeq` must be between zero and the session's current sequence, inclusive,
+and every cursor/output/gap sequence must remain at or below the JavaScript-safe
+integer maximum `9007199254740991`. Replay emits a `gap` for each unavailable
+prefix, middle, and trailing range;
+an omitted sequence must never be treated as proof of empty output. Ended
+sessions close both replay-only and already-live event channels after their
+terminal event. Live backpressure also closes the stream and requires an
+`afterSeq` reconnect.
+
+Snapshot bytes are built only from the newest contiguous output-sequence
+suffix. A gap, replay eviction, or byte cap sets `truncated`; output on opposite
+sides of a gap must never be concatenated into fabricated UTF-8 or terminal
+parser state.
+
+This is daemon restart recovery, not process checkpoint/restore. It depends on
+private `runnerd` retaining the PTY and authorizing the exact attach tuple. A VM
+cold stop that destroys the process cannot be repaired from SQLite alone.
+Runner start must be idempotent for the `(assignmentId, runtimeSessionId)`
+tuple, whose runtime session ID is also sent as the execution idempotency key.
+The private runner must lease/garbage-collect a PTY if the daemon crashes after
+runner creation but before the SQLite active row commits, and retain final exit
+state long enough for an active-row recovery attach to reconcile it.
 
 ## TSH VM Terminal Path
 
@@ -1063,9 +1191,10 @@ Runtime mismatch found and fixed:
 - after renderer reload, the desktop adapter lost in-memory session metadata and
   restored live terminals with the fallback title `Terminal`; `attach(...)` now
   reloads the session descriptor through tuttid before opening the WebSocket
-- after daemon restart, stale terminal nodes stayed in the `created` projection
-  when snapshot failed; `snapshot(...)` now records the failed projection in the
-  desktop adapter before surfacing the error
+- after a Local daemon restart, stale terminal nodes stayed in the `created`
+  projection when snapshot failed; `snapshot(...)` now records the failed
+  projection in the desktop adapter before surfacing the error. Fixed-assignment
+  daemon restarts instead use the durable runner attach path described above
 
 ## Current V1 Boundaries
 
@@ -1145,6 +1274,14 @@ As of the current Tutti vertical checkpoint:
 - the desktop adapter has focused unit coverage for attach-time session metadata
   recovery, snapshot-failure projection, WebSocket output/state/exit/write/detach
   routing, and host-owned link/drop policies
+- the desktop adapter also has a real loopback WebSocket regression that checks
+  `afterSeq` ticket input, attach, UTF-8 input, resize, the next sequenced output,
+  and detach through the actual socket lifecycle rather than a fake WebSocket.
+  A second real-socket case composes the same adapter with the production
+  terminal recovery controller, forces a service-restart close, and requires an
+  automatic fresh URL whose `afterSeq` advances from the last snapshot sequence
+  before accepting the next ordered output. This is client recovery evidence
+  only, not an assignment Gateway, runner, or PTY integration
 - `apps/desktop` wires WorkbenchHost terminal close requests through
   `closeTerminalSession(...)`, so the default window close button also
   terminates the daemon terminal session after close guard confirmation
@@ -1161,6 +1298,21 @@ As of the current Tutti vertical checkpoint:
 - tuttid now has an in-memory local pty terminal service for list, create,
   get, terminate, resize, write, snapshot, close-guard, and attach-stream
   behavior
+- terminal service shutdown publishes a closing state before waiting for
+  in-flight PTY creation; creates that already crossed the gate finish ownership
+  handoff and are included in the shutdown reap, while later creates fail with
+  `ErrTerminalServiceClosing`. This keeps both Local and assignment-runner PTYs
+  from appearing after the close scan.
+- terminal manager memory is globally bounded per service. Defaults allow 32
+  active-or-starting sessions and retain the 16 most recently completed
+  sessions for post-exit attach/snapshot. `NewTerminalServiceWithLimits` allows
+  a composition root to lower those values, including zero ended retention.
+  Active slots are reserved before `StartPTY`, so concurrent starts cannot
+  exceed the process limit; exhaustion fails before the backend is called and
+  maps to the existing terminal-service-unavailable HTTP response.
+  Ended sessions are evicted in their manager-linearized completion order, and
+  PTY/lifetime/subscriber/output resources are released before map removal.
+  Running or detached sessions are never selected for retention eviction.
 - tuttid close guard now inspects the Unix pty foreground process group: idle
   shells return `not-running` without confirmation, foreground commands return
   `foreground-process` with confirmation, and platforms where this cannot be

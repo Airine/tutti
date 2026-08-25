@@ -17,6 +17,9 @@ const defaultWorkspaceFileSearchBudget = 1500 * time.Millisecond
 
 type FileService struct {
 	Adapter workspacefiles.FileAdapter
+
+	workspaceRootResolver workspacefiles.WorkspaceResolver
+	fixedAssignmentPolicy FixedAssignmentWorkspacePolicy
 }
 
 func (s FileService) ListDirectory(
@@ -24,7 +27,8 @@ func (s FileService) ListDirectory(
 	workspaceID string,
 	input workspacefiles.DirectoryListInput,
 ) (workspacefiles.DirectoryListing, error) {
-	return s.domainService().ListDirectory(ctx, workspaceID, input)
+	result, err := s.domainService().ListDirectory(ctx, workspaceID, input)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) ListRecent(
@@ -32,7 +36,8 @@ func (s FileService) ListRecent(
 	workspaceID string,
 	input workspacefiles.RecentListInput,
 ) (workspacefiles.DirectoryListing, error) {
-	return s.domainService().ListRecent(ctx, workspaceID, input)
+	result, err := s.domainService().ListRecent(ctx, workspaceID, input)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) GetDirectoryTreeSnapshot(
@@ -40,7 +45,8 @@ func (s FileService) GetDirectoryTreeSnapshot(
 	workspaceID string,
 	input workspacefiles.DirectoryTreeSnapshotInput,
 ) (workspacefiles.DirectoryTreeSnapshot, error) {
-	return s.domainService().GetDirectoryTreeSnapshot(ctx, workspaceID, input)
+	result, err := s.domainService().GetDirectoryTreeSnapshot(ctx, workspaceID, input)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) CreateFile(
@@ -48,7 +54,11 @@ func (s FileService) CreateFile(
 	workspaceID string,
 	path string,
 ) (workspacefiles.FileEntry, error) {
-	return s.domainService().CreateFile(ctx, workspaceID, path)
+	if err := s.validateFixedAssignmentMutationTreePaths(ctx, workspaceID, path); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	result, err := s.domainService().CreateFile(ctx, workspaceID, path)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) ReadFile(
@@ -57,7 +67,8 @@ func (s FileService) ReadFile(
 	path string,
 	maxBytes int64,
 ) (workspacefiles.FileContent, error) {
-	return s.domainService().ReadFile(ctx, workspaceID, path, maxBytes)
+	result, err := s.domainService().ReadFile(ctx, workspaceID, path, maxBytes)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) WriteTextFile(
@@ -66,7 +77,11 @@ func (s FileService) WriteTextFile(
 	path string,
 	content string,
 ) (workspacefiles.FileEntry, error) {
-	return s.domainService().WriteTextFile(ctx, workspaceID, path, content)
+	if err := s.validateFixedAssignmentMutationTreePaths(ctx, workspaceID, path); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	result, err := s.domainService().WriteTextFile(ctx, workspaceID, path, content)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) CreateDirectory(
@@ -74,7 +89,11 @@ func (s FileService) CreateDirectory(
 	workspaceID string,
 	path string,
 ) (workspacefiles.FileEntry, error) {
-	return s.domainService().CreateDirectory(ctx, workspaceID, path)
+	if err := s.validateFixedAssignmentMutationTreePaths(ctx, workspaceID, path); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	result, err := s.domainService().CreateDirectory(ctx, workspaceID, path)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) DeleteEntry(
@@ -83,7 +102,12 @@ func (s FileService) DeleteEntry(
 	path string,
 	kind workspacefiles.EntryKind,
 ) error {
-	return s.domainService().DeleteEntry(ctx, workspaceID, path, kind)
+	if err := s.validateFixedAssignmentMutationTreePaths(ctx, workspaceID, path); err != nil {
+		return s.sanitizeFixedAssignmentError(err)
+	}
+	return s.sanitizeFixedAssignmentError(
+		s.domainService().DeleteEntry(ctx, workspaceID, path, kind),
+	)
 }
 
 func (s FileService) MoveEntry(
@@ -92,7 +116,23 @@ func (s FileService) MoveEntry(
 	path string,
 	targetDirectoryPath string,
 ) (workspacefiles.FileEntry, error) {
-	return s.domainService().MoveEntry(ctx, workspaceID, path, targetDirectoryPath)
+	if err := s.validateFixedAssignmentMutationTreePaths(ctx, workspaceID, path); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	if err := s.validateFixedAssignmentMutationPaths(ctx, workspaceID, targetDirectoryPath); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	if err := s.validateFixedAssignmentDerivedMutationTarget(
+		ctx,
+		workspaceID,
+		path,
+		targetDirectoryPath,
+		workspacefiles.LogicalPathBase,
+	); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	result, err := s.domainService().MoveEntry(ctx, workspaceID, path, targetDirectoryPath)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) RenameEntry(
@@ -101,7 +141,20 @@ func (s FileService) RenameEntry(
 	path string,
 	newName string,
 ) (workspacefiles.FileEntry, error) {
-	return s.domainService().RenameEntry(ctx, workspaceID, path, newName)
+	if err := s.validateFixedAssignmentMutationTreePaths(ctx, workspaceID, path); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	if err := s.validateFixedAssignmentDerivedMutationTarget(
+		ctx,
+		workspaceID,
+		path,
+		"",
+		func(workspacefiles.LogicalPath) string { return strings.TrimSpace(newName) },
+	); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	result, err := s.domainService().RenameEntry(ctx, workspaceID, path, newName)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) CopyEntry(
@@ -109,7 +162,14 @@ func (s FileService) CopyEntry(
 	workspaceID string,
 	path string,
 ) (workspacefiles.FileEntry, error) {
-	return s.domainService().CopyEntry(ctx, workspaceID, path)
+	if err := s.validateFixedAssignmentMutationTreePaths(ctx, workspaceID, path); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	if err := s.validateFixedAssignmentCopySource(ctx, workspaceID, path); err != nil {
+		return workspacefiles.FileEntry{}, s.sanitizeFixedAssignmentError(err)
+	}
+	result, err := s.domainService().CopyEntry(ctx, workspaceID, path)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
 func (s FileService) UploadFiles(
@@ -117,6 +177,19 @@ func (s FileService) UploadFiles(
 	workspaceID string,
 	input workspacefiles.UploadInput,
 ) (workspacefiles.UploadResult, error) {
+	if s.fixedAssignmentWorkspace() {
+		if err := s.validateFixedAssignmentMutationPaths(
+			ctx,
+			workspaceID,
+			input.TargetDirectoryPath,
+		); err != nil {
+			return workspacefiles.UploadResult{}, s.sanitizeFixedAssignmentError(err)
+		}
+		return workspacefiles.UploadResult{}, s.sanitizeFixedAssignmentError(fmt.Errorf(
+			"%w: host-path uploads are disabled for fixed assignment workspaces",
+			workspacefiles.ErrInvalidUploadSource,
+		))
+	}
 	return s.domainService().UploadFiles(ctx, workspaceID, input)
 }
 
@@ -125,6 +198,19 @@ func (s FileService) PreflightUploadFiles(
 	workspaceID string,
 	input workspacefiles.PreflightUploadInput,
 ) (workspacefiles.PreflightUploadResult, error) {
+	if s.fixedAssignmentWorkspace() {
+		if err := s.validateFixedAssignmentMutationPaths(
+			ctx,
+			workspaceID,
+			input.TargetDirectoryPath,
+		); err != nil {
+			return workspacefiles.PreflightUploadResult{}, s.sanitizeFixedAssignmentError(err)
+		}
+		return workspacefiles.PreflightUploadResult{}, s.sanitizeFixedAssignmentError(fmt.Errorf(
+			"%w: host-path uploads are disabled for fixed assignment workspaces",
+			workspacefiles.ErrInvalidUploadSource,
+		))
+	}
 	return s.domainService().PreflightUploadFiles(ctx, workspaceID, input)
 }
 
@@ -140,13 +226,24 @@ func (s FileService) Search(
 		}
 		input.Deadline = deadline
 	}
-	return s.domainService().Search(ctx, workspaceID, input)
+	result, err := s.domainService().Search(ctx, workspaceID, input)
+	return result, s.sanitizeFixedAssignmentError(err)
 }
 
-func (FileService) ResolveWorkspaceRoot(
+func (s FileService) ResolveWorkspaceRoot(
 	ctx context.Context,
 	workspaceID string,
 ) (workspacefiles.WorkspaceRoot, error) {
+	if s.workspaceRootResolver != nil {
+		root, err := s.workspaceRootResolver.ResolveWorkspaceRoot(ctx, workspaceID)
+		if err != nil {
+			return workspacefiles.WorkspaceRoot{}, s.sanitizeFixedAssignmentError(err)
+		}
+		if err := s.validateFixedAssignmentWorkspaceRoot(ctx, workspaceID, root); err != nil {
+			return workspacefiles.WorkspaceRoot{}, s.sanitizeFixedAssignmentError(err)
+		}
+		return root, nil
+	}
 	_ = ctx
 	workspaceID = strings.TrimSpace(workspaceID)
 	if workspaceID == "" {
@@ -181,6 +278,22 @@ func (s FileService) ResolveWorkspaceRootForPath(
 	trimmedPath := strings.TrimSpace(path)
 	if isUnsupportedSpecialWorkspaceFilePath(trimmedPath) {
 		return workspacefiles.WorkspaceRoot{}, fmt.Errorf("%w: unsupported special path %q", workspacefiles.ErrInvalidPath, path)
+	}
+	if s.workspaceRootResolver != nil {
+		if pathResolver, ok := s.workspaceRootResolver.(workspacefiles.PathAwareWorkspaceResolver); ok {
+			pathRoot, err := pathResolver.ResolveWorkspaceRootForPath(ctx, workspaceID, path)
+			if err != nil {
+				return workspacefiles.WorkspaceRoot{}, s.sanitizeFixedAssignmentError(err)
+			}
+			if err := s.validateFixedAssignmentWorkspaceRoot(ctx, workspaceID, pathRoot); err != nil {
+				return workspacefiles.WorkspaceRoot{}, s.sanitizeFixedAssignmentError(err)
+			}
+			return pathRoot, nil
+		}
+		if _, err := workspacefiles.NormalizeLogicalPathWithinRoot(path, root.LogicalRoot); err != nil {
+			return workspacefiles.WorkspaceRoot{}, err
+		}
+		return root, nil
 	}
 	if trimmedPath == "" || !filepath.IsAbs(trimmedPath) {
 		return root, nil
@@ -233,4 +346,204 @@ func (s FileService) domainService() workspacefiles.Service {
 		Resolver: s,
 		Adapter:  s.Adapter,
 	}
+}
+
+func (s FileService) fixedAssignmentWorkspace() bool {
+	_, ok := s.fixedAssignmentWorkspacePolicy()
+	return ok
+}
+
+// FixedAssignmentPolicyEnforced reports whether this value was constructed
+// with the fixed resolver and independent policy guard. Composition roots use
+// it to reject a plain Local FileService in fixed mode.
+func (s FileService) FixedAssignmentPolicyEnforced() bool {
+	return s.fixedAssignmentWorkspace() && s.workspaceRootResolver != nil
+}
+
+// FixedAssignmentKernelConfinementEnforced reports whether fixed policy and
+// the actual fd-relative file adapter are both present.
+func (s FileService) FixedAssignmentKernelConfinementEnforced() bool {
+	if !s.FixedAssignmentPolicyEnforced() {
+		return false
+	}
+	_, ok := s.Adapter.(FixedAssignmentKernelConfinedFileAdapter)
+	return ok
+}
+
+func (s FileService) fixedAssignmentWorkspacePolicy() (FixedAssignmentWorkspacePolicy, bool) {
+	if s.fixedAssignmentPolicy == nil {
+		return nil, false
+	}
+	return s.fixedAssignmentPolicy, true
+}
+
+func (s FileService) validateFixedAssignmentCopySource(
+	ctx context.Context,
+	workspaceID string,
+	path string,
+) error {
+	policy, ok := s.fixedAssignmentWorkspacePolicy()
+	if !ok {
+		return nil
+	}
+	root, err := s.ResolveWorkspaceRootForPath(ctx, workspaceID, path)
+	if err != nil {
+		return err
+	}
+	logicalPath, err := workspacefiles.NormalizeLogicalPathWithinRoot(path, root.LogicalRoot)
+	if err != nil {
+		return err
+	}
+	return policy.ValidateFixedAssignmentCopySource(ctx, workspaceID, root, logicalPath)
+}
+
+func (s FileService) validateFixedAssignmentMutationPaths(
+	ctx context.Context,
+	workspaceID string,
+	paths ...string,
+) error {
+	return s.validateFixedAssignmentMutationPolicyPaths(ctx, workspaceID, false, paths...)
+}
+
+func (s FileService) validateFixedAssignmentMutationTreePaths(
+	ctx context.Context,
+	workspaceID string,
+	paths ...string,
+) error {
+	return s.validateFixedAssignmentMutationPolicyPaths(ctx, workspaceID, true, paths...)
+}
+
+// validateFixedAssignmentDerivedMutationTarget protects the final path of a
+// move or rename, not only its writable parent. Without this check, moving an
+// entry named like an approved dataset into the dataset's logical parent could
+// create a hidden writable shadow behind the separately rooted read-only tree.
+func (s FileService) validateFixedAssignmentDerivedMutationTarget(
+	ctx context.Context,
+	workspaceID string,
+	sourceValue string,
+	targetDirectoryValue string,
+	targetName func(workspacefiles.LogicalPath) string,
+) error {
+	if !s.fixedAssignmentWorkspace() {
+		return nil
+	}
+	root, err := s.ResolveWorkspaceRoot(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	sourcePath, err := workspacefiles.NormalizeLogicalPathWithinRoot(sourceValue, root.LogicalRoot)
+	if err != nil {
+		return err
+	}
+	targetDirectoryPath := workspacefiles.LogicalPathDir(sourcePath)
+	if targetDirectoryValue != "" {
+		targetDirectoryPath, err = workspacefiles.NormalizeLogicalPathWithinRoot(
+			targetDirectoryValue,
+			root.LogicalRoot,
+		)
+		if err != nil {
+			return err
+		}
+	}
+	name := targetName(sourcePath)
+	targetPath, err := workspacefiles.NormalizeLogicalPathWithinRoot(
+		targetDirectoryPath.String()+"/"+name,
+		root.LogicalRoot,
+	)
+	if err != nil {
+		return err
+	}
+	return s.validateFixedAssignmentMutationTreePaths(ctx, workspaceID, targetPath.String())
+}
+
+func (s FileService) validateFixedAssignmentMutationPolicyPaths(
+	ctx context.Context,
+	workspaceID string,
+	protectDescendants bool,
+	paths ...string,
+) error {
+	policy, ok := s.fixedAssignmentWorkspacePolicy()
+	if !ok {
+		return nil
+	}
+	defaultRoot, err := s.ResolveWorkspaceRoot(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		root, err := s.ResolveWorkspaceRootForPath(ctx, workspaceID, path)
+		if err != nil {
+			return err
+		}
+		pathForRoot := path
+		rawPath := strings.TrimSpace(strings.ReplaceAll(path, "\\", "/"))
+		if rawPath != "" && !strings.HasPrefix(rawPath, "/") &&
+			(root.LogicalRoot != defaultRoot.LogicalRoot || root.PhysicalRoot != defaultRoot.PhysicalRoot) {
+			defaultLogicalPath, normalizeErr := workspacefiles.NormalizeLogicalPathWithinRoot(
+				path,
+				defaultRoot.LogicalRoot,
+			)
+			if normalizeErr != nil {
+				return normalizeErr
+			}
+			pathForRoot = defaultLogicalPath.String()
+		}
+		logicalPath, err := workspacefiles.NormalizeLogicalPathWithinRoot(pathForRoot, root.LogicalRoot)
+		if err != nil {
+			return err
+		}
+		if err := policy.ValidateFixedAssignmentMutationPath(
+			ctx,
+			workspaceID,
+			root,
+			logicalPath,
+			protectDescendants,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s FileService) validateFixedAssignmentWorkspaceRoot(
+	ctx context.Context,
+	requestedWorkspaceID string,
+	root workspacefiles.WorkspaceRoot,
+) error {
+	policy, ok := s.fixedAssignmentWorkspacePolicy()
+	if !ok {
+		return nil
+	}
+	return policy.ValidateFixedAssignmentWorkspaceRoot(ctx, requestedWorkspaceID, root)
+}
+
+func (s FileService) sanitizeFixedAssignmentError(err error) error {
+	if err == nil || !s.fixedAssignmentWorkspace() {
+		return err
+	}
+	for _, safeError := range []error{
+		context.Canceled,
+		context.DeadlineExceeded,
+		ErrAssignmentIDRequired,
+		ErrAssignmentReadOnlyRootInvalid,
+		ErrAssignmentWorkspaceRootInvalid,
+		ErrAssignmentWorkspaceIDMismatch,
+		workspacefiles.ErrAdapterNotConfigured,
+		workspacefiles.ErrEntryAlreadyExists,
+		workspacefiles.ErrEntryNotFound,
+		workspacefiles.ErrInvalidEntryKind,
+		workspacefiles.ErrInvalidPath,
+		workspacefiles.ErrFileTooLarge,
+		workspacefiles.ErrInvalidUploadSource,
+		workspacefiles.ErrPathEscapesRoot,
+		workspacefiles.ErrReadOnlyPath,
+		workspacefiles.ErrResolverNotConfigured,
+		workspacefiles.ErrRootDeleteForbidden,
+		workspacefiles.ErrWorkspaceNotFound,
+	} {
+		if errors.Is(err, safeError) {
+			return safeError
+		}
+	}
+	return ErrAssignmentWorkspaceOperationFailed
 }

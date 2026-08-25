@@ -13,7 +13,9 @@ import { requestDesktopAppQuitFromCommandShortcut } from "./desktopAppLifecycle.
 import type { DesktopLogger } from "./logging.ts";
 
 export interface ApplicationMenuOptions {
+  allowClipboard?: boolean;
   allowDeveloperTools?: boolean;
+  applicationName?: string;
   checkForUpdates?: () => unknown;
   clearDeveloperLogs?: () =>
     | ClearDeveloperLogsResult
@@ -25,6 +27,7 @@ export interface ApplicationMenuOptions {
   openPerfMonitorDevTools?: (ownerWindow?: BaseWindow | null) => unknown;
   platform?: NodeJS.Platform;
   quitFromCommandShortcut?: () => void;
+  signOut?: () => unknown;
   showMessageBox?: (options: MessageBoxOptions) => Promise<unknown>;
 }
 
@@ -122,16 +125,33 @@ async function runCheckForUpdatesFromMenu(
       await showMessageBox({
         buttons: [translator.t("common.ok")],
         detail: translator.t("desktop.menu.upToDateDetail", {
+          applicationName: options.applicationName ?? "Tutti",
           version: result.currentVersion
         }),
         message: translator.t("desktop.menu.upToDateMessage"),
-        title: "Tutti",
+        title: options.applicationName ?? "Tutti",
         type: "info"
       });
     }
     options.logger?.info("menu check for updates completed");
   } catch (error) {
     options.logger?.warn("menu check for updates failed", {
+      detail: formatErrorDetail(error)
+    });
+  }
+}
+
+async function runSignOutFromMenu(
+  options: ApplicationMenuOptions
+): Promise<void> {
+  if (!options.signOut) {
+    return;
+  }
+
+  try {
+    await options.signOut();
+  } catch (error) {
+    options.logger?.warn("enterprise sign out command failed", {
       detail: formatErrorDetail(error)
     });
   }
@@ -147,7 +167,9 @@ function isUpToDateUpdateState(value: unknown): value is AppUpdateState {
 }
 
 export function createApplicationMenuTemplate({
+  allowClipboard = true,
   allowDeveloperTools = process.env.NODE_ENV === "development",
+  applicationName = "Tutti",
   checkForUpdates,
   clearDeveloperLogs,
   closeFromCommandShortcut,
@@ -157,6 +179,7 @@ export function createApplicationMenuTemplate({
   openPerfMonitorDevTools,
   platform = process.platform,
   quitFromCommandShortcut,
+  signOut,
   showMessageBox
 }: ApplicationMenuOptions = {}): MenuItemConstructorOptions[] {
   const isMac = platform === "darwin";
@@ -165,7 +188,7 @@ export function createApplicationMenuTemplate({
 
   if (isMac) {
     template.push({
-      label: "Tutti",
+      label: applicationName,
       submenu: [
         { role: "about" },
         {
@@ -173,6 +196,7 @@ export function createApplicationMenuTemplate({
           click: () => {
             void runCheckForUpdatesFromMenu({
               allowDeveloperTools,
+              applicationName,
               checkForUpdates,
               getLocale,
               logger,
@@ -181,12 +205,27 @@ export function createApplicationMenuTemplate({
             });
           }
         },
-        { type: "separator" },
-        { role: "services" },
-        { type: "separator" },
+        ...(allowClipboard
+          ? ([
+              { type: "separator" },
+              { role: "services" },
+              { type: "separator" }
+            ] satisfies MenuItemConstructorOptions[])
+          : ([{ type: "separator" }] satisfies MenuItemConstructorOptions[])),
         { role: "hide" },
         { role: "hideOthers" },
         { role: "unhide" },
+        ...(signOut
+          ? ([
+              { type: "separator" },
+              {
+                label: translator.t("desktop.menu.signOutAndQuit"),
+                click: () => {
+                  void runSignOutFromMenu({ logger, signOut });
+                }
+              }
+            ] satisfies MenuItemConstructorOptions[])
+          : []),
         { type: "separator" },
         quitFromCommandShortcut
           ? {
@@ -213,18 +252,35 @@ export function createApplicationMenuTemplate({
                 }
               : { role: "close" }
           ]
-        : [{ role: "quit" }]
+        : [
+            ...(signOut
+              ? ([
+                  {
+                    label: translator.t("desktop.menu.signOutAndQuit"),
+                    click: () => {
+                      void runSignOutFromMenu({ logger, signOut });
+                    }
+                  },
+                  { type: "separator" }
+                ] satisfies MenuItemConstructorOptions[])
+              : []),
+            { role: "quit" }
+          ]
     },
     {
       label: translator.t("desktop.menu.edit"),
       submenu: [
         { role: "undo" },
         { role: "redo" },
-        { type: "separator" },
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "pasteAndMatchStyle" },
+        ...(allowClipboard
+          ? ([
+              { type: "separator" },
+              { role: "cut" },
+              { role: "copy" },
+              { role: "paste" },
+              { role: "pasteAndMatchStyle" }
+            ] satisfies MenuItemConstructorOptions[])
+          : []),
         { role: "delete" },
         { role: "selectAll" }
       ]
@@ -278,6 +334,7 @@ export function createApplicationMenuTemplate({
                 click: () => {
                   void runCheckForUpdatesFromMenu({
                     allowDeveloperTools,
+                    applicationName,
                     checkForUpdates,
                     getLocale,
                     logger,
@@ -289,31 +346,39 @@ export function createApplicationMenuTemplate({
               { type: "separator" }
             ] satisfies MenuItemConstructorOptions[])
           : []),
-        {
-          label: translator.t("desktop.menu.exportServiceLogs"),
-          click: () => {
-            void runExportDeveloperLogsFromMenu({
-              allowDeveloperTools,
-              exportDeveloperLogs,
-              getLocale,
-              logger,
-              platform
-            });
-          }
-        },
-        {
-          label: translator.t("desktop.menu.clearServiceLogs"),
-          click: () => {
-            void runClearDeveloperLogsFromMenu({
-              allowDeveloperTools,
-              clearDeveloperLogs,
-              getLocale,
-              logger,
-              platform,
-              showMessageBox
-            });
-          }
-        }
+        ...(exportDeveloperLogs
+          ? ([
+              {
+                label: translator.t("desktop.menu.exportServiceLogs"),
+                click: () => {
+                  void runExportDeveloperLogsFromMenu({
+                    allowDeveloperTools,
+                    exportDeveloperLogs,
+                    getLocale,
+                    logger,
+                    platform
+                  });
+                }
+              }
+            ] satisfies MenuItemConstructorOptions[])
+          : []),
+        ...(clearDeveloperLogs
+          ? ([
+              {
+                label: translator.t("desktop.menu.clearServiceLogs"),
+                click: () => {
+                  void runClearDeveloperLogsFromMenu({
+                    allowDeveloperTools,
+                    clearDeveloperLogs,
+                    getLocale,
+                    logger,
+                    platform,
+                    showMessageBox
+                  });
+                }
+              }
+            ] satisfies MenuItemConstructorOptions[])
+          : [])
       ]
     }
   );
@@ -325,8 +390,9 @@ export async function configureApplicationMenu(
   options: ApplicationMenuOptions = {}
 ): Promise<void> {
   const { app, BrowserWindow, Menu } = await import("electron");
+  const applicationName = options.applicationName ?? app.getName();
   app.setAboutPanelOptions({
-    applicationName: "Tutti",
+    applicationName,
     applicationVersion: app.getVersion(),
     version: app.getVersion(),
     copyright: "Copyright © 2026 Tutti"
@@ -334,6 +400,8 @@ export async function configureApplicationMenu(
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
       createApplicationMenuTemplate({
+        allowClipboard: options.allowClipboard,
+        applicationName,
         quitFromCommandShortcut: () =>
           requestDesktopAppQuitFromCommandShortcut({
             now: () => Date.now(),

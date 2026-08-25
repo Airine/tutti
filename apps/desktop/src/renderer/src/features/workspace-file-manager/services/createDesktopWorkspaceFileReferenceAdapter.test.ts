@@ -2,7 +2,32 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { TuttidClient } from "@tutti-os/client-tuttid-ts";
 import type { DesktopHostFilesApi } from "@preload/types";
-import { createDesktopWorkspaceFileReferenceAdapter } from "./createDesktopWorkspaceFileReferenceAdapter.ts";
+import { createDesktopWorkspaceFileReferenceAdapter as createDesktopWorkspaceFileReferenceAdapterBase } from "./createDesktopWorkspaceFileReferenceAdapter.ts";
+
+type CreateFileReferenceAdapterInput = Parameters<
+  typeof createDesktopWorkspaceFileReferenceAdapterBase
+>[0];
+
+function createDesktopWorkspaceFileReferenceAdapter(
+  input: Omit<CreateFileReferenceAdapterInput, "runtimeApi" | "runtimeMode"> & {
+    runtimeApi?: CreateFileReferenceAdapterInput["runtimeApi"];
+    runtimeMode?: CreateFileReferenceAdapterInput["runtimeMode"];
+  }
+) {
+  return createDesktopWorkspaceFileReferenceAdapterBase({
+    ...input,
+    runtimeApi: input.runtimeApi ?? localRuntimeApi,
+    runtimeMode: input.runtimeMode ?? "local"
+  });
+}
+
+const localRuntimeApi: CreateFileReferenceAdapterInput["runtimeApi"] = {
+  getBackendConfig: async () => ({
+    accessToken: "test-token",
+    baseUrl: "http://127.0.0.1:4000",
+    mode: "local"
+  })
+};
 
 test("desktop workspace file reference adapter lets tuttid resolve the local root", async () => {
   const calls: Array<{
@@ -242,6 +267,50 @@ test("desktop workspace file reference adapter opens unsupported preview formats
   });
 
   assert.deepEqual(calls, ["open-file:workspace-1:/workspace/deck.pptx"]);
+});
+
+test("remote workspace file reference adapter omits local open and reveal actions", () => {
+  const adapter = createDesktopWorkspaceFileReferenceAdapter({
+    hostFilesApi: {} as DesktopHostFilesApi,
+    runtimeMode: "remote",
+    tuttidClient: {} as TuttidClient,
+    workspaceId: "assignment-1"
+  });
+
+  for (const action of [
+    adapter.listOpenWithApplications,
+    adapter.openReference,
+    adapter.openReferenceWithApplication,
+    adapter.openReferenceWithOtherApplication,
+    adapter.revealReference
+  ]) {
+    assert.equal(action, undefined);
+  }
+  assert.equal(typeof adapter.readReferencePreview, "function");
+});
+
+test("remote workspace file reference adapter rejects reads without files capability", async () => {
+  let calls = 0;
+  const adapter = createDesktopWorkspaceFileReferenceAdapter({
+    hostFilesApi: {} as DesktopHostFilesApi,
+    remoteCapabilities: ["agent"],
+    runtimeMode: "remote",
+    tuttidClient: {
+      async listWorkspaceFileDirectory() {
+        calls += 1;
+        throw new Error("must not reach the Gateway");
+      }
+    } as unknown as TuttidClient,
+    workspaceId: "assignment-1"
+  });
+
+  await assert.rejects(
+    adapter.listDirectory?.({ workspaceId: "assignment-1" }) ??
+      Promise.resolve(),
+    (error: unknown) =>
+      error instanceof DOMException && error.name === "NotAllowedError"
+  );
+  assert.equal(calls, 0);
 });
 
 test("desktop workspace file reference adapter forwards within scope to tuttid", async () => {

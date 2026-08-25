@@ -11,6 +11,7 @@ export interface QueuedTerminalInput {
 export interface BufferedTerminalInputQueue {
   enqueue(data: string, encoding?: TerminalWriteEncoding): void;
   flush(writer: (entry: QueuedTerminalInput) => Promise<void>): Promise<void>;
+  hasPending(): boolean;
   reset(): void;
 }
 
@@ -25,10 +26,17 @@ export function createBufferedTerminalInputQueue(): BufferedTerminalInputQueue {
       entries.push({ data, encoding });
     },
     async flush(writer) {
-      const queued = entries.splice(0);
-      for (const entry of queued) {
+      while (entries.length > 0) {
+        const entry = entries[0];
+        if (!entry) {
+          return;
+        }
         await writer(entry);
+        entries.shift();
       }
+    },
+    hasPending() {
+      return entries.length > 0;
     },
     reset() {
       entries.length = 0;

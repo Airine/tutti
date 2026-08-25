@@ -251,6 +251,52 @@ func TestCursorAdapterStartSkipsSetModeForUnknownMode(t *testing.T) {
 	}
 }
 
+func TestPiAdapterDoesNotForwardPermissionTierAsThinkingMode(t *testing.T) {
+	t.Parallel()
+
+	transport := newStandardACPTransport("Pi", "pi-session")
+	adapter := newPiAdapterWithHostMetadataAndCommandResolver(transport, LegacyHostMetadata(), nil)
+	session := standardTestSession(ProviderPi)
+	session.PermissionModeID = "auto"
+
+	if _, err := adapter.Start(context.Background(), session); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := transport.conn.lastModeID(); got != "" {
+		t.Fatalf("mode id = %q, want no session/set_mode call", got)
+	}
+}
+
+func TestPiAdapterSelectsAssignmentScopedModel(t *testing.T) {
+	t.Parallel()
+
+	transport := newStandardACPTransport("Pi", "pi-model-session")
+	transport.conn.configOptions = []map[string]any{
+		{
+			"id":           "model",
+			"currentValue": "openai/gpt-5.5",
+			"options": []any{
+				map[string]any{"value": "openai/gpt-5.5", "name": "OpenAI GPT-5.5"},
+				map[string]any{"value": "tutti-sandbox/gpt-5.5", "name": "Assignment GPT-5.5"},
+			},
+		},
+	}
+	adapter := newPiAdapterWithHostMetadataAndCommandResolver(transport, LegacyHostMetadata(), nil)
+	session := standardTestSession(ProviderPi)
+	session.Settings = &SessionSettings{Model: "gpt-5.5"}
+
+	if _, err := adapter.Start(context.Background(), session); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	calls := transport.conn.setConfigOptionCalls()
+	if len(calls) != 1 {
+		t.Fatalf("config option calls = %#v, want one model update", calls)
+	}
+	if got, _ := calls[0]["value"].(string); got != "tutti-sandbox/gpt-5.5" {
+		t.Fatalf("model value = %q, want assignment-scoped model", got)
+	}
+}
+
 func TestCursorAdapterNeverSpawnsWithForceFlag(t *testing.T) {
 	t.Parallel()
 
@@ -1207,6 +1253,13 @@ func TestClaudeCodeAdapterExecTreatsContextCanceledAsInterrupted(t *testing.T) {
 		if len(turnCompleted) == 0 || turnCompleted[len(turnCompleted)-1].Payload.TurnOutcome != string(activityshared.TurnOutcomeInterrupted) {
 			t.Fatalf("events = %#v, want interrupted terminal turn", rawEvents)
 		}
+	}
+	if len(rawEvents) == 0 {
+		t.Fatal("no activity events emitted")
+	}
+	last := rawEvents[len(rawEvents)-1]
+	if last.Type != EventTurnCanceled && last.Type != activityshared.EventTurnCompleted {
+		t.Fatalf("last event type = %q, want terminal turn outcome", last.Type)
 	}
 	for _, event := range streamEvents {
 		patch, ok := event.Data.(agentsessionstore.WorkspaceAgentStatePatch)
@@ -3195,6 +3248,41 @@ func TestClaudeCodeAdapterStartAppendsSessionScopedSystemPrompt(t *testing.T) {
 	}
 }
 
+func TestClaudeCodeAdapterRestrictedModeRejectsHostFileMetadata(t *testing.T) {
+	adapter := NewClaudeCodeAdapter(newStandardACPTransport("Claude Agent", "restricted-claude-meta"))
+	adapter.setHostRuntimeDiscoveryAllowed(false)
+
+	for _, test := range []struct {
+		name      string
+		env       string
+		wantError string
+	}{
+		{
+			name:      "system prompt",
+			env:       claudeSystemPromptFileEnv + "=/must-not-be-read/system-prompt.md",
+			wantError: "claude system prompt file is disabled in resolver-required mode",
+		},
+		{
+			name:      "plugin directory",
+			env:       claudePluginDirEnv + "=/must-not-be-statted/plugin",
+			wantError: "claude plugin directory is disabled in resolver-required mode",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := standardTestSession(ProviderClaudeCode)
+			session.Env = []string{test.env}
+			err := adapter.applyProviderSessionMeta(map[string]any{}, session)
+			if err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("applyProviderSessionMeta() error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+
+	if err := adapter.applyProviderSessionMeta(map[string]any{}, standardTestSession(ProviderClaudeCode)); err != nil {
+		t.Fatalf("applyProviderSessionMeta() without host file paths: %v", err)
+	}
+}
+
 func TestClaudeCodeAdapterStartAppendsGeneralConversationDetailModeSystemPrompt(t *testing.T) {
 	t.Parallel()
 
@@ -4142,6 +4230,23 @@ func TestClaudeCodeAdapterStartSkipsCustomModelConfigOption(t *testing.T) {
 	}
 	if got, _ := extraArgs["model"].(string); got != "MiniMax-M2.7" {
 		t.Fatalf("claudeCode.options.extraArgs.model = %q, want MiniMax-M2.7", got)
+	}
+	if got, _ := options["model"].(string); got != "MiniMax-M2.7" {
+		t.Fatalf("claudeCode.options.model = %q, want MiniMax-M2.7", got)
+	}
+	optionEnv, ok := options["env"].(map[string]any)
+	if !ok {
+		t.Fatalf("claudeCode.options.env = %#v, want map", options["env"])
+	}
+	for _, name := range []string{
+		"ANTHROPIC_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+	} {
+		if got, _ := optionEnv[name].(string); got != "MiniMax-M2.7" {
+			t.Fatalf("claudeCode.options.env.%s = %q, want MiniMax-M2.7", name, got)
+		}
 	}
 	calls := transport.conn.setConfigOptionCalls()
 	if len(calls) != 1 {

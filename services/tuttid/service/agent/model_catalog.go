@@ -38,6 +38,19 @@ type AgentModelCatalog interface {
 	ListModels(context.Context, string) (AgentModelCatalogResult, error)
 }
 
+// EnforcedAgentModelCatalog is an authoritative model allowlist, not merely a
+// discovery source. Services must validate create, resume, and live settings
+// changes through it and must not merge provider-advertised model options.
+type EnforcedAgentModelCatalog interface {
+	AgentModelCatalog
+	ResolveAllowedModel(context.Context, string, string) (string, error)
+}
+
+func enforcedAgentModelCatalog(catalog AgentModelCatalog) (EnforcedAgentModelCatalog, bool) {
+	policy, ok := catalog.(EnforcedAgentModelCatalog)
+	return policy, ok && policy != nil
+}
+
 type AgentModelListResult struct {
 	Models     []AgentModelOption
 	IsFallback bool
@@ -284,7 +297,13 @@ func cloneAgentModelOptions(models []AgentModelOption) []AgentModelOption {
 		return nil
 	}
 	result := make([]AgentModelOption, len(models))
-	copy(result, models)
+	for index, model := range models {
+		result[index] = model
+		if model.SupportsImageInput != nil {
+			supportsImageInput := *model.SupportsImageInput
+			result[index].SupportsImageInput = &supportsImageInput
+		}
+	}
 	return result
 }
 

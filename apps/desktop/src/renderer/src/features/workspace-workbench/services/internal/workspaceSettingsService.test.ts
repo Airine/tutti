@@ -8,6 +8,11 @@ import type { ReporterEventInput } from "../../../analytics/services/reporterSer
 import type { DesktopWorkspaceSettingsClient } from "./adapters/desktopWorkspaceSettingsClient.ts";
 import { WorkspaceSettingsService } from "./workspaceSettingsService.ts";
 
+const remoteRuntimeAccess = {
+  remoteCapabilities: ["agent", "files", "terminal"],
+  runtimeMode: "remote"
+} as const;
+
 test("WorkspaceSettingsService keeps the selected section while the same workspace stays active", () => {
   const service = new WorkspaceSettingsService({
     client: createWorkspaceSettingsClient({})
@@ -19,6 +24,111 @@ test("WorkspaceSettingsService keeps the selected section while the same workspa
 
   assert.equal(service.store.activeSection, "appearance");
   assert.equal(service.store.workspaceID, "workspace-1");
+});
+
+test("WorkspaceSettingsService exposes only remote-safe sections without loading Local settings", async () => {
+  let developerLoads = 0;
+  let providerLoads = 0;
+  const service = new WorkspaceSettingsService({
+    client: createWorkspaceSettingsClient({
+      getLogsState: async () => {
+        developerLoads += 1;
+        return {
+          desktopVersion: "1.0.0",
+          files: [],
+          logsDir: "/logs",
+          totalFiles: 0,
+          totalSizeBytes: 0
+        };
+      },
+      listManagedModelProviders: async () => {
+        providerLoads += 1;
+        return [];
+      }
+    }),
+    runtimeAccess: remoteRuntimeAccess
+  });
+
+  service.openPanel(
+    { id: "assignment-1" },
+    { pane: "managed-models", provider: "openai", section: "apps" }
+  );
+  service.selectSection("developer");
+  service.setDeveloperPanelVisible(true);
+  service.setTuttiAgentSwitchEnabled(true);
+  await service.refreshDeveloperLogs();
+  await service.refreshManagedModelProviders();
+
+  assert.equal(service.store.activeSection, "general");
+  assert.equal(service.store.developerPanelVisible, false);
+  assert.equal(service.store.tuttiAgentSwitchEnabled, false);
+  assert.deepEqual(service.store.managedModels.providers, []);
+  assert.equal(developerLoads, 0);
+  assert.equal(providerLoads, 0);
+});
+
+test("WorkspaceSettingsService fails closed for remote Local-only mutations", async () => {
+  let computerUseCalls = 0;
+  let providerWrites = 0;
+  const service = new WorkspaceSettingsService({
+    client: createWorkspaceSettingsClient({
+      checkComputerUseStatus: async () => {
+        computerUseCalls += 1;
+        return {
+          installed: false,
+          permissions: null,
+          authorization: "unknown",
+          reason: "not-installed"
+        };
+      },
+      putManagedModelProvider: async (_workspaceID, providerID, input) => {
+        providerWrites += 1;
+        return {
+          baseUrl: input.baseUrl,
+          enabled: input.enabled,
+          hasApiKey: Boolean(input.apiKey),
+          models: input.models,
+          provider: providerID
+        };
+      }
+    }),
+    runtimeAccess: remoteRuntimeAccess
+  });
+  service.openPanel({ id: "assignment-1" });
+
+  assert.throws(
+    () => service.checkComputerUseStatus(),
+    /unavailable in remote mode/u
+  );
+  await assert.rejects(
+    service.changeDefaultAgentProvider("codex"),
+    /unavailable in remote mode/u
+  );
+  await assert.rejects(
+    service.saveManagedModelProvider({
+      apiKey: "short-lived",
+      baseUrl: "https://example.com",
+      enabled: true,
+      hasApiKey: true,
+      models: [],
+      provider: "openai"
+    }),
+    /unavailable in remote mode/u
+  );
+
+  assert.equal(computerUseCalls, 0);
+  assert.equal(providerWrites, 0);
+});
+
+test("WorkspaceSettingsService keeps remote-safe appearance settings available", () => {
+  const service = new WorkspaceSettingsService({
+    client: createWorkspaceSettingsClient({}),
+    runtimeAccess: remoteRuntimeAccess
+  });
+
+  service.openPanel({ id: "assignment-1" }, { section: "appearance" });
+
+  assert.equal(service.store.activeSection, "appearance");
 });
 
 test("WorkspaceSettingsService resets panel-local state when switching workspaces", () => {

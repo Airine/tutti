@@ -7,6 +7,7 @@ import agentColorfulAssetUrl from "./app/renderer/assets/icons/agents/agent-colo
 import manageAgentTuttiAssetUrl from "./app/renderer/assets/icons/agents/manage-agent-tutti.png";
 import opencodeRoundedAssetUrl from "./app/renderer/assets/icons/agents/opencode-rounded.png";
 import openclawRoundedAssetUrl from "./app/renderer/assets/icons/agents/openclaw-rounded.png";
+import piBadgeAssetUrl from "./app/renderer/assets/icons/agents/pi-badge.svg";
 import providerRailClaudeCodeColorfulAssetUrl from "./app/renderer/assets/icons/agents/provider-rail-claude-code-colorful.png";
 import providerRailCodexColorfulAssetUrl from "./app/renderer/assets/icons/agents/provider-rail-codex-colorful.png";
 import providerRailHermesColorfulAssetUrl from "./app/renderer/assets/icons/agents/provider-rail-hermes-colorful.png";
@@ -31,6 +32,7 @@ export const tuttiDocRoundedUrl = manageAgentTuttiAssetUrl;
 export const tuttiAgentRoundedUrl = manageAgentTuttiAssetUrl;
 export const opencodeRoundedUrl = opencodeRoundedAssetUrl;
 export const openclawRoundedUrl = openclawRoundedAssetUrl;
+export const piBadgeUrl = piBadgeAssetUrl;
 export const providerRailClaudeCodeColorfulUrl =
   providerRailClaudeCodeColorfulAssetUrl;
 export const providerRailCodexColorfulUrl = providerRailCodexColorfulAssetUrl;

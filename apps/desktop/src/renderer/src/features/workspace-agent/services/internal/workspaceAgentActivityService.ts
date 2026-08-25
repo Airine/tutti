@@ -54,6 +54,7 @@ export interface WorkspaceAgentActivityServiceDependencies {
   >;
   tuttidClient: TuttidClient;
   runtimeApi: Pick<DesktopRuntimeApi, "logTerminalDiagnostic">;
+  runtimeMode?: "local" | "remote";
   agentProviderStatusService?: Pick<IAgentProviderStatusService, "refresh">;
   workspaceUserProjectService?: IWorkspaceUserProjectService;
 }
@@ -1004,6 +1005,13 @@ export class WorkspaceAgentActivityService implements IWorkspaceAgentActivitySer
   }): Promise<{ cwd: string | null; noProject: boolean }> {
     const trimmed = input.cwd?.trim() ?? "";
     if (!trimmed) {
+      // Remote workspaces have no local Documents directory. The remote
+      // Gateway/runner owns the assignment workspace, so do not call the
+      // deliberately-denied desktop host file API just to create a local
+      // project placeholder.
+      if (this.dependencies.runtimeMode === "remote") {
+        return { cwd: null, noProject: true };
+      }
       const directory =
         await this.dependencies.hostFilesApi?.createUserDocumentsProjectDirectory(
           {

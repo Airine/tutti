@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	executionbackend "github.com/tutti-os/tutti/packages/execution/backend"
 	workspacefiles "github.com/tutti-os/tutti/packages/workspace/files"
 	workspaceissues "github.com/tutti-os/tutti/packages/workspace/issues"
 	tuttigenerated "github.com/tutti-os/tutti/services/tuttid/api/generated"
@@ -72,6 +73,7 @@ const (
 	ReasonWorkspaceFileServiceUnavailable                = "workspace_file_service_unavailable"
 	ReasonWorkspaceAgentSessionNotFound                  = "workspace_agent_session_not_found"
 	ReasonWorkspaceAgentSessionUnavailable               = "workspace_agent_session_service_unavailable"
+	ReasonAgentSessionFeatureDenied                      = "agent_session_feature_denied"
 	ReasonAgentProviderUnavailable                       = "agent_provider_unavailable"
 	ReasonWorkspaceAppNotFound                           = "workspace_app_not_found"
 	ReasonWorkspaceAppDeleteForbidden                    = "workspace_app_delete_forbidden"
@@ -295,6 +297,20 @@ func Classify(err error) *ProtocolError {
 	if errors.As(err, &protocolErr) {
 		return protocolErr
 	}
+	var runnerGitBoundaryErr *agentservice.RunnerGitBoundaryError
+	if errors.As(err, &runnerGitBoundaryErr) {
+		return WorkspaceOperationFailed(
+			WithCause(err),
+			WithDeveloperMessage(runnerGitBoundaryErr.Error()),
+		)
+	}
+	var runnerBoundaryErr *executionbackend.RunnerBoundaryError
+	if errors.As(err, &runnerBoundaryErr) {
+		return WorkspaceOperationFailed(
+			WithCause(err),
+			WithDeveloperMessage(runnerBoundaryErr.Error()),
+		)
+	}
 	var providerUnavailableErr *agentservice.ProviderUnavailableError
 	if errors.As(err, &providerUnavailableErr) {
 		return AgentProviderUnavailable(providerUnavailableErr)
@@ -309,6 +325,19 @@ func Classify(err error) *ProtocolError {
 			params["availableModels"] = invalidModelErr.AvailableModels
 		}
 		return InvalidRequest("agent.invalid_model", WithCause(err), WithParams(params))
+	}
+	var deniedFeatureErr *agentservice.AgentSessionFeatureDeniedError
+	if errors.As(err, &deniedFeatureErr) {
+		params := map[string]any{}
+		if deniedFeatureErr.Feature != "" {
+			params["feature"] = string(deniedFeatureErr.Feature)
+		}
+		return InvalidRequest(
+			ReasonAgentSessionFeatureDenied,
+			WithCause(err),
+			WithDeveloperMessage("agent session feature is unavailable in this runtime"),
+			WithParams(params),
+		)
 	}
 	switch {
 	case errors.Is(err, workspacedata.ErrWorkspaceNotFound):
@@ -335,6 +364,8 @@ func Classify(err error) *ProtocolError {
 		return InvalidRequest(ReasonMalformedRequest, WithCause(err))
 	case errors.Is(err, workspacefiles.ErrPathEscapesRoot):
 		return InvalidRequest(ReasonPathEscapesRoot, WithCause(err))
+	case errors.Is(err, workspacefiles.ErrReadOnlyPath):
+		return InvalidRequest(ReasonInvalidPath, WithCause(err))
 	case errors.Is(err, workspacefiles.ErrRootDeleteForbidden):
 		return InvalidRequest(ReasonRootDeleteForbidden, WithCause(err))
 	case errors.Is(err, workspacefiles.ErrAdapterNotConfigured), errors.Is(err, workspacefiles.ErrResolverNotConfigured):
@@ -393,6 +424,19 @@ func Classify(err error) *ProtocolError {
 		return WorkspaceTerminalNotFound(WithCause(err))
 	case errors.Is(err, workspaceservice.ErrTerminalNotRunning):
 		return InvalidRequest(ReasonWorkspaceTerminalNotRunning, WithCause(err))
+	case errors.Is(err, workspaceservice.ErrTerminalSizeInvalid):
+		return InvalidRequest(ReasonMalformedRequest, WithCause(err))
+	case errors.Is(err, workspaceservice.ErrTerminalActiveCapacityExhausted),
+		errors.Is(err, workspaceservice.ErrTerminalSubscriberCapacityExhausted),
+		errors.Is(err, workspaceservice.ErrTerminalServiceClosing),
+		errors.Is(err, workspaceservice.ErrTerminalRuntimePersistenceFailed):
+		return WorkspaceTerminalServiceUnavailable(WithCause(err))
+	case errors.Is(err, agentservice.ErrAgentSessionFeatureDenied):
+		return InvalidRequest(
+			ReasonAgentSessionFeatureDenied,
+			WithCause(err),
+			WithDeveloperMessage("agent session feature is unavailable in this runtime"),
+		)
 	case errors.Is(err, agentservice.ErrInvalidArgument):
 		return InvalidRequest(ReasonMalformedRequest, WithCause(err))
 	case errors.Is(err, agentservice.ErrPromptImageUnsupported):

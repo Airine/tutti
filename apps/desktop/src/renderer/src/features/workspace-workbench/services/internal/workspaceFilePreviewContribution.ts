@@ -11,7 +11,7 @@ import { FilePreviewClosedReporter } from "../../../analytics/reporters/file-pre
 import { FilePreviewOpenedReporter } from "../../../analytics/reporters/file-preview-opened/filePreviewOpenedReporter.ts";
 import { createAnalyticsOpenedSourceParams } from "../../../analytics/reporters/openedSource.ts";
 import type { IReporterService } from "../../../analytics/services/reporterService.interface.ts";
-import type { DesktopHostFilesApi } from "@preload/types";
+import type { DesktopHostFilesApi, DesktopRuntimeApi } from "@preload/types";
 import { createWorkspaceFilePreviewWindowSaveRequestSource } from "../workspaceFilePreviewSaveRequests.ts";
 import { WorkspaceFilePreviewNodeBody } from "../../ui/WorkspaceFilePreviewNodeBody.tsx";
 import { WorkspaceFilePreviewNodeHeader } from "../../ui/WorkspaceFilePreviewNodeHeader.tsx";
@@ -39,6 +39,7 @@ export function createWorkspaceFilePreviewContribution(input: {
     "readWorkspaceFilePreview" | "writeWorkspaceFileText"
   >;
   reporterService?: Pick<IReporterService, "trackEvents">;
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
   workspaceId: string;
 }): WorkbenchContribution {
   return {
@@ -95,6 +96,7 @@ function createWorkspaceFilePreviewNodeDefinition(input: {
     "readWorkspaceFilePreview" | "writeWorkspaceFileText"
   >;
   reporterService?: Pick<IReporterService, "trackEvents">;
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
   title: string;
   typeId: string;
   workspaceId: string;
@@ -131,6 +133,7 @@ function createWorkspaceFilePreviewNodeDefinition(input: {
         context,
         hostFilesApi: input.hostFilesApi,
         i18n: input.i18n,
+        runtimeApi: input.runtimeApi,
         tuttidClient: input.tuttidClient,
         saveRequestSource,
         workspaceID: input.workspaceId

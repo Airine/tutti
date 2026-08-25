@@ -358,6 +358,67 @@ test("createDesktopHostPreferencesState migrates the old rc default update chann
   );
 });
 
+test("createDesktopHostPreferencesState never applies Local update migration in Remote mode", async () => {
+  const migrationStateRootDir = await mkdtemp(
+    join(tmpdir(), "tutti-remote-update-channel-migration-")
+  );
+  let putCalls = 0;
+  const state = await createDesktopHostPreferencesState({
+    fallbackLocale: "zh-CN",
+    logger: createLogger(),
+    migrationStateRootDir,
+    runtimeMode: "remote",
+    tuttidClient: {
+      async getDesktopPreferences() {
+        return {
+          initialized: true,
+          preferences: {
+            agentComposerDefaultsByProvider: {},
+            agentGuiConversationRailCollapsedByProvider: {},
+            agentConversationDetailMode: "coding",
+            agentDockLayout: "unified",
+            appCatalogChannel: "production",
+            browserUseConnectionMode: "isolated",
+            defaultAgentProvider: "codex",
+            dockIconStyle: "default",
+            dockPlacement: "bottom",
+            featureFlags: {},
+            fileDefaultOpenersByExtension: { html: "defaultBrowser" },
+            locale: "zh-CN",
+            minimizeAnimation: "scale",
+            showAppDeveloperSources: false,
+            enableCursorAgent: false,
+            enableOpenCodeAgent: false,
+            sleepPreventionMode: "never",
+            themeSource: "dark",
+            updateChannel: "rc",
+            updatePolicy: "off",
+            workbenchShortcuts: defaultDesktopWorkbenchShortcuts
+          }
+        };
+      },
+      async putDesktopPreferences() {
+        putCalls += 1;
+        throw new Error("Remote preferences must not run Local migration");
+      }
+    }
+  });
+
+  assert.equal(state.getUpdateChannel(), "rc");
+  assert.equal(putCalls, 0);
+  await assert.rejects(
+    readFile(
+      join(
+        migrationStateRootDir,
+        "migrations",
+        "desktop-update-channel-default-stable-v1"
+      ),
+      "utf8"
+    ),
+    { code: "ENOENT" }
+  );
+});
+
 test("createDesktopHostPreferencesState preserves initialized rc channel on rc packages", async () => {
   const migrationStateRootDir = await mkdtemp(
     join(tmpdir(), "tutti-update-channel-migration-")

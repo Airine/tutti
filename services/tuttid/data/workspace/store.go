@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	agentdaemon "github.com/tutti-os/tutti/packages/agent/daemon"
 	agentstore "github.com/tutti-os/tutti/packages/agent/store-sqlite"
 	agentactivitybiz "github.com/tutti-os/tutti/services/tuttid/biz/agentactivity"
 	agenttargetbiz "github.com/tutti-os/tutti/services/tuttid/biz/agenttarget"
@@ -17,6 +18,7 @@ var ErrWorkspaceNotFound = errors.New("workspace not found")
 var ErrWorkbenchSnapshotNotFound = errors.New("workspace workbench snapshot not found")
 var ErrWorkspaceAppNotFound = errors.New("workspace app not found")
 var ErrWorkspaceAppFactoryJobNotFound = errors.New("workspace app factory job not found")
+var ErrTerminalRuntimeWorkspaceConflict = errors.New("terminal runtime store contains another workspace")
 
 // ErrAgentTargetNotFound aliases the embedded agent store's sentinel so
 // existing errors.Is checks keep working across the delegation boundary.
@@ -35,6 +37,17 @@ type CatalogStore interface {
 type WorkbenchStore interface {
 	GetWorkbenchSnapshot(context.Context, string) (workspacebiz.WorkbenchSnapshot, error)
 	PutWorkbenchSnapshot(context.Context, workspacebiz.WorkbenchSnapshot) error
+}
+
+type TerminalRuntimeStore interface {
+	ValidateTerminalRuntimeWorkspace(context.Context, string) error
+	CreateTerminalRuntime(context.Context, workspacebiz.TerminalRuntimeRecord) error
+	ListTerminalRuntimes(context.Context, string) ([]workspacebiz.TerminalRuntimeRecord, error)
+	ListTerminalRuntimeOutput(context.Context, string, string) ([]workspacebiz.TerminalRuntimeOutputChunk, error)
+	CheckpointTerminalRuntime(context.Context, TerminalRuntimeCheckpoint) error
+	ResizeTerminalRuntime(context.Context, TerminalRuntimeResize) error
+	EndTerminalRuntime(context.Context, TerminalRuntimeEnd) error
+	DeleteTerminalRuntime(context.Context, string, string) error
 }
 
 type AgentActivityStore interface {
@@ -94,4 +107,11 @@ type AppFactoryStore interface {
 	GetAppFactoryJob(context.Context, string, string) (workspacebiz.AppFactoryJob, error)
 	ListAppFactoryJobs(context.Context, string) ([]workspacebiz.AppFactoryJob, error)
 	PutAppFactoryJob(context.Context, workspacebiz.AppFactoryJob) error
+}
+
+type AgentRunnerProcessStore interface {
+	agentdaemon.RunnerProcessLifecycleRegistry
+	ValidateAgentRunnerProcessWorkspace(context.Context, string) error
+	ListAgentRunnerProcesses(context.Context, string) ([]agentdaemon.RunnerProcessRegistryRecord, error)
+	DeleteSettledRunnerProcess(context.Context, agentdaemon.RunnerProcessRegistryRecord) error
 }

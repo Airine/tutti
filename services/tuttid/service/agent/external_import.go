@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -136,15 +135,24 @@ type externalScanData struct {
 	sessions []externalImportedSession
 }
 
-func (*Service) ScanExternalImports(ctx context.Context, input ExternalImportScanInput) (ExternalImportScanResult, error) {
+func (s *Service) ScanExternalImports(ctx context.Context, input ExternalImportScanInput) (ExternalImportScanResult, error) {
+	if err := s.validateExternalImport(); err != nil {
+		return ExternalImportScanResult{}, err
+	}
 	data := scanExternalAgentSessions(ctx, normalizeExternalImportProviders(input.Providers), input.Days)
 	return data.result, nil
 }
 
 func (s *Service) ImportExternalSessions(ctx context.Context, workspaceID string, input ExternalImportInput) (ExternalImportResult, error) {
+	if err := s.validateExternalImport(); err != nil {
+		return ExternalImportResult{}, err
+	}
 	workspaceID = strings.TrimSpace(workspaceID)
 	if workspaceID == "" || len(input.Projects) == 0 {
 		return ExternalImportResult{}, ErrInvalidArgument
+	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return ExternalImportResult{}, err
 	}
 	if s == nil || s.ExternalImportStore == nil {
 		return ExternalImportResult{}, errors.New("external agent import store is unavailable")
@@ -771,50 +779,4 @@ func unixMSFromAny(value any) int64 {
 		}
 	}
 	return 0
-}
-
-func parsedJSONNumberUnixMS(number json.Number) (int64, error) {
-	if value, err := number.Int64(); err == nil {
-		if value > 1_000_000_000_000 {
-			return value, nil
-		}
-		return value * 1000, nil
-	}
-	value, err := number.Float64()
-	if err != nil {
-		return 0, err
-	}
-	if value > 1_000_000_000_000 {
-		return int64(value), nil
-	}
-	return int64(value * 1000), nil
-}
-
-func stringField(values map[string]any, key string) string {
-	if values == nil {
-		return ""
-	}
-	value, ok := values[key]
-	if !ok {
-		return ""
-	}
-	switch typed := value.(type) {
-	case string:
-		return strings.TrimSpace(typed)
-	case fmt.Stringer:
-		return strings.TrimSpace(typed.String())
-	default:
-		return ""
-	}
-}
-
-func mapField(values map[string]any, key string) map[string]any {
-	if values == nil {
-		return nil
-	}
-	value, ok := values[key].(map[string]any)
-	if !ok {
-		return nil
-	}
-	return value
 }

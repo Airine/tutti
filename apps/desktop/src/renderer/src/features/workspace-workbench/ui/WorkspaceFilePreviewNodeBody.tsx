@@ -17,7 +17,7 @@ import { WorkspaceFilePreviewSurface } from "@tutti-os/workspace-file-preview/re
 import type { WorkbenchHostNodeBodyContext } from "@tutti-os/workbench-surface";
 import type { TuttidClient } from "@tutti-os/client-tuttid-ts";
 import type { I18nRuntime } from "@tutti-os/ui-i18n-runtime";
-import type { DesktopHostFilesApi } from "@preload/types";
+import type { DesktopHostFilesApi, DesktopRuntimeApi } from "@preload/types";
 import type { WorkspaceWorkbenchDesktopI18nRuntime } from "@shared/i18n";
 import {
   isWorkspaceFilePreviewActivationTarget,
@@ -39,6 +39,7 @@ export function WorkspaceFilePreviewNodeBody({
   context,
   hostFilesApi,
   i18n,
+  runtimeApi,
   tuttidClient,
   saveRequestSource,
   workspaceID
@@ -52,6 +53,7 @@ export function WorkspaceFilePreviewNodeBody({
     "readWorkspaceFilePreview" | "writeWorkspaceFileText"
   >;
   saveRequestSource: WorkspaceFilePreviewSaveRequestSource;
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
   workspaceID: string;
 }): React.JSX.Element {
   const contextRef = useRef(context);
@@ -86,12 +88,14 @@ export function WorkspaceFilePreviewNodeBody({
         tuttidClient,
         onRuntimeStateChange: setNodeRuntimeState,
         onSnapshotStateChange: setSnapshotNodeState,
+        runtimeApi,
         workspaceID
       }),
     [
       appI18n,
       hostFilesApi,
       i18n,
+      runtimeApi,
       tuttidClient,
       setNodeRuntimeState,
       setSnapshotNodeState,

@@ -89,10 +89,15 @@ func terminalProcessEnv(cwd string) []string {
 }
 
 func normalizeTerminalDimension(value *int, fallback int) int {
-	if value == nil || *value <= 0 {
+	if value == nil {
 		return fallback
 	}
 	return *value
+}
+
+func validTerminalDimensions(cols int, rows int) bool {
+	return cols > 0 && cols <= maxTerminalDimension &&
+		rows > 0 && rows <= maxTerminalDimension
 }
 
 func isEndedTerminalStatus(status TerminalStatus) bool {

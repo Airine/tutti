@@ -1,0 +1,135 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tutti-sandbox-new-api-token-exchange-contract-smoke
+  namespace: tutti-sandbox-v1
+  labels:
+    app.kubernetes.io/name: llm-proxy
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llm-proxy
+        app.kubernetes.io/part-of: tutti-enterprise-sandbox
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: smoke
+          image: curlimages/curl:8.11.1
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-ceu"]
+          args:
+            - |
+              exchange=https://tutti-sandbox-new-api-token-exchange.enterprise-llm-proxy.svc:8443
+              new_api_with_bearer() {
+                bearer=$1
+                shift
+                printf 'header = "Authorization: Bearer %s"\n' "$bearer" | \
+                  curl --config - "$@"
+                unset bearer
+              }
+              denied=$(curl --silent --show-error \
+                --cacert /run/exchange-client/ca.pem \
+                --cert /run/exchange-client/client-cert.pem \
+                --key /run/exchange-client/client-key.pem \
+                --header 'Content-Type: application/json' \
+                --data '{"schemaVersion":1}' \
+                --write-out ':%{http_code}' \
+                "$exchange/internal/v1/assignment-token-exchange")
+              denied_status=${denied##*:}
+              denied_body=${denied%:*}
+              test "$denied_status" = 400
+              printf '%s' "$denied_body" | grep -Eq '"error":"policy_denied".*"requestId":"req_[a-f0-9]{32}"'
+              printf '%s\n' 'exchange returned bounded correlated denial'
+              request='{"schemaVersion":1,"audience":"new-api","correlationId":"contract-smoke-issue","requestedProtocols":["openai-responses"]}'
+              issued=$(curl --silent --show-error --fail \
+                --cacert /run/exchange-client/ca.pem \
+                --cert /run/exchange-client/client-cert.pem \
+                --key /run/exchange-client/client-key.pem \
+                --header 'Content-Type: application/json' \
+                --data "$request" \
+                "$exchange/internal/v1/assignment-token-exchange")
+              token=$(printf '%s' "$issued" | sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p')
+              test -n "$token"
+              printf '%s\n' 'issued short-lived token'
+              models_status=$(new_api_with_bearer "$token" --noproxy '*' --silent --output /dev/null --write-out '%{http_code}' \
+                https://api.singularity-x.ai:9443/v1/models)
+              test "$models_status" = 200
+              printf '%s\n' 'New API accepted scoped token'
+              denied_status=$(new_api_with_bearer "$token" --noproxy '*' --silent --output /dev/null --write-out '%{http_code}' \
+                --header 'Content-Type: application/json' \
+                --data '{"model":"model-not-authorized-by-contract","input":"contract"}' \
+                https://api.singularity-x.ai:9443/v1/responses)
+              test "$denied_status" = 403
+              printf '%s\n' 'New API enforced model allowlist'
+              revoked=$(curl --silent --show-error --fail \
+                --cacert /run/exchange-client/ca.pem \
+                --cert /run/exchange-client/client-cert.pem \
+                --key /run/exchange-client/client-key.pem \
+                --header 'Content-Type: application/json' \
+                --data '{"schemaVersion":1,"correlationId":"contract-smoke-revoke","reason":"contract-smoke"}' \
+                "$exchange/internal/v1/assignment-token-revocations")
+              revoked_count=$(printf '%s' "$revoked" | sed -n 's/.*"revokedTokens":\([0-9][0-9]*\).*/\1/p')
+              test "$revoked_count" -ge 1
+              printf '%s\n' 'revoked issued token'
+              post_revoke_status=$(new_api_with_bearer "$token" --noproxy '*' --silent --output /dev/null --write-out '%{http_code}' \
+                https://api.singularity-x.ai:9443/v1/models)
+              test "$post_revoke_status" = 401
+              printf '%s\n' 'New API denied revoked token'
+              expiry_request='{"schemaVersion":1,"audience":"new-api","correlationId":"contract-smoke-expiry","requestedProtocols":["openai-responses"]}'
+              expiry_issued=$(curl --silent --show-error --fail \
+                --cacert /run/exchange-client/ca.pem \
+                --cert /run/exchange-client/client-cert.pem \
+                --key /run/exchange-client/client-key.pem \
+                --header 'Content-Type: application/json' \
+                --data "$expiry_request" \
+                "$exchange/internal/v1/assignment-token-exchange")
+              expiry_token=$(printf '%s' "$expiry_issued" | sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p')
+              test -n "$expiry_token"
+              printf '%s\n' 'issued expiry-test token'
+              sleep 16
+              expired_status=$(new_api_with_bearer "$expiry_token" --noproxy '*' --silent --output /dev/null --write-out '%{http_code}' \
+                https://api.singularity-x.ai:9443/v1/models)
+              test "$expired_status" = 401
+              printf '%s\n' 'New API denied expired token'
+              curl --silent --show-error --fail \
+                --cacert /run/exchange-client/ca.pem \
+                --cert /run/exchange-client/client-cert.pem \
+                --key /run/exchange-client/client-key.pem \
+                --header 'Content-Type: application/json' \
+                --data '{"schemaVersion":1,"correlationId":"contract-smoke-expiry-revoke","reason":"contract-smoke-expiry"}' \
+                "$exchange/internal/v1/assignment-token-revocations" >/dev/null
+              printf '%s\n' 'New API assignment token exchange contract smoke passed'
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 96Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+          volumeMounts:
+            - name: exchange-client
+              mountPath: /run/exchange-client
+              readOnly: true
+      volumes:
+        - name: exchange-client
+          secret:
+            secretName: tutti-sandbox-new-api-exchange-contract-test-client
+            defaultMode: 288

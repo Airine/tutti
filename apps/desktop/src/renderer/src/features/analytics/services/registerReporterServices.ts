@@ -4,6 +4,7 @@ import { ReporterService } from "./internal/reporterService";
 import { IReporterService } from "./reporterService.interface";
 
 export interface ReporterServiceRegistrationInput {
+  enabled?: boolean;
   tuttidClient: Pick<TuttidClient, "trackEvents">;
 }
 
@@ -12,6 +13,7 @@ export function registerReporterServices(
   input: ReporterServiceRegistrationInput
 ): IReporterService {
   const reporterService = new ReporterService({
+    enabled: input.enabled,
     tuttidClient: input.tuttidClient
   });
   registry.registerInstance(IReporterService, reporterService);

@@ -5,11 +5,13 @@ export const filePreviewWorkbenchContributionFactory: DesktopWorkbenchContributi
   {
     id: "workspace-file-preview",
     order: 15,
+    requiredRemoteCapability: "files",
     create(context) {
       return createWorkspaceFilePreviewContribution({
         appI18n: context.appI18n,
         hostFilesApi: context.hostFilesApi,
         i18n: context.i18n,
+        runtimeApi: context.runtimeApi,
         tuttidClient: context.tuttidClient,
         reporterService: context.reporterService,
         workspaceId: context.workspaceId

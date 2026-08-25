@@ -88,6 +88,9 @@ import type {
   CreateWorkspaceTerminalData,
   CreateWorkspaceTerminalErrors,
   CreateWorkspaceTerminalResponses,
+  DeleteManagedModelProviderData,
+  DeleteManagedModelProviderErrors,
+  DeleteManagedModelProviderResponses,
   DeleteUserProjectData,
   DeleteUserProjectErrors,
   DeleteUserProjectResponses,
@@ -220,6 +223,12 @@ import type {
   ListCliCapabilitiesData,
   ListCliCapabilitiesErrors,
   ListCliCapabilitiesResponses,
+  ListManagedModelProviderModelsData,
+  ListManagedModelProviderModelsErrors,
+  ListManagedModelProviderModelsResponses,
+  ListManagedModelProvidersData,
+  ListManagedModelProvidersErrors,
+  ListManagedModelProvidersResponses,
   ListUserProjectsData,
   ListUserProjectsErrors,
   ListUserProjectsResponses,
@@ -316,6 +325,9 @@ import type {
   PutDesktopPreferencesData,
   PutDesktopPreferencesErrors,
   PutDesktopPreferencesResponses,
+  PutManagedModelProviderData,
+  PutManagedModelProviderErrors,
+  PutManagedModelProviderResponses,
   PutWorkspaceAppUploadContentData,
   PutWorkspaceAppUploadContentErrors,
   PutWorkspaceAppUploadContentResponses,
@@ -328,6 +340,9 @@ import type {
   ReadWorkspaceFilePreviewData,
   ReadWorkspaceFilePreviewErrors,
   ReadWorkspaceFilePreviewResponses,
+  ReadWorkspaceGitDiffData,
+  ReadWorkspaceGitDiffErrors,
+  ReadWorkspaceGitDiffResponses,
   RefreshWorkspaceAppCatalogData,
   RefreshWorkspaceAppCatalogErrors,
   RefreshWorkspaceAppCatalogResponses,
@@ -394,6 +409,9 @@ import type {
   TerminateWorkspaceTerminalData,
   TerminateWorkspaceTerminalErrors,
   TerminateWorkspaceTerminalResponses,
+  TestManagedModelProviderData,
+  TestManagedModelProviderErrors,
+  TestManagedModelProviderResponses,
   TrackEventsData,
   TrackEventsErrors,
   TrackEventsResponses,
@@ -942,6 +960,98 @@ export const putWorkspaceWorkbench = <ThrowOnError extends boolean = false>(
       "Content-Type": "application/json",
       ...options.headers
     }
+  });
+
+/**
+ * List managed model provider configurations for one workspace
+ */
+export const listManagedModelProviders = <ThrowOnError extends boolean = false>(
+  options: Options<ListManagedModelProvidersData, ThrowOnError>
+) =>
+  (options.client ?? client).get<
+    ListManagedModelProvidersResponses,
+    ListManagedModelProvidersErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/v1/workspaces/{workspaceID}/managed-model-providers",
+    ...options
+  });
+
+/**
+ * Delete one managed model provider configuration
+ */
+export const deleteManagedModelProvider = <
+  ThrowOnError extends boolean = false
+>(
+  options: Options<DeleteManagedModelProviderData, ThrowOnError>
+) =>
+  (options.client ?? client).delete<
+    DeleteManagedModelProviderResponses,
+    DeleteManagedModelProviderErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/v1/workspaces/{workspaceID}/managed-model-providers/{providerID}",
+    ...options
+  });
+
+/**
+ * Create or update one managed model provider configuration
+ */
+export const putManagedModelProvider = <ThrowOnError extends boolean = false>(
+  options: Options<PutManagedModelProviderData, ThrowOnError>
+) =>
+  (options.client ?? client).put<
+    PutManagedModelProviderResponses,
+    PutManagedModelProviderErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/v1/workspaces/{workspaceID}/managed-model-providers/{providerID}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers
+    }
+  });
+
+/**
+ * Discover models from one managed model provider
+ */
+export const listManagedModelProviderModels = <
+  ThrowOnError extends boolean = false
+>(
+  options: Options<ListManagedModelProviderModelsData, ThrowOnError>
+) =>
+  (options.client ?? client).post<
+    ListManagedModelProviderModelsResponses,
+    ListManagedModelProviderModelsErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/v1/workspaces/{workspaceID}/managed-model-providers/{providerID}/models",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers
+    }
+  });
+
+/**
+ * Test one saved managed model provider configuration
+ */
+export const testManagedModelProvider = <ThrowOnError extends boolean = false>(
+  options: Options<TestManagedModelProviderData, ThrowOnError>
+) =>
+  (options.client ?? client).post<
+    TestManagedModelProviderResponses,
+    TestManagedModelProviderErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/v1/workspaces/{workspaceID}/managed-model-providers/{providerID}/test",
+    ...options
   });
 
 /**
@@ -1743,6 +1853,8 @@ export const countWorkspaceAgentSessionSection = <
 
 /**
  * Scan external local agent session history that can be imported into one workspace
+ *
+ * Local runtime only. Fixed-assignment runtimes reject this operation with `agent_session_feature_denied` before daemon-host history discovery.
  */
 export const scanWorkspaceExternalAgentSessionImports = <
   ThrowOnError extends boolean = false
@@ -1765,6 +1877,8 @@ export const scanWorkspaceExternalAgentSessionImports = <
 
 /**
  * Import selected external local agent session history into one workspace
+ *
+ * Local runtime only. Fixed-assignment runtimes reject import and register-only requests with `agent_session_feature_denied` before path validation or daemon-host history discovery.
  */
 export const importWorkspaceExternalAgentSessions = <
   ThrowOnError extends boolean = false
@@ -1974,6 +2088,22 @@ export const listWorkspaceGitBranches = <ThrowOnError extends boolean = false>(
   >({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/v1/workspaces/{workspaceID}/git-branches",
+    ...options
+  });
+
+/**
+ * Read bounded staged and unstaged changes from the trusted workspace repository root
+ */
+export const readWorkspaceGitDiff = <ThrowOnError extends boolean = false>(
+  options: Options<ReadWorkspaceGitDiffData, ThrowOnError>
+) =>
+  (options.client ?? client).get<
+    ReadWorkspaceGitDiffResponses,
+    ReadWorkspaceGitDiffErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/v1/workspaces/{workspaceID}/git-diff",
     ...options
   });
 

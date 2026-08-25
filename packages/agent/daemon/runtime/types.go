@@ -14,6 +14,14 @@ const (
 	ProviderHermes     = "hermes"
 	ProviderOpenClaw   = "openclaw"
 	ProviderOpenCode   = "opencode"
+	// ProviderPi, ProviderPenguin and ProviderKimiCode are remote-capable
+	// harnesses. They speak ACP (Penguin is provided by the enterprise
+	// runtime's ACP bridge) and deliberately remain separate providers so
+	// permissions, model catalogs and audit records retain the originating
+	// harness identity.
+	ProviderPi       = "pi"
+	ProviderPenguin  = "penguin"
+	ProviderKimiCode = "kimi-code"
 
 	SessionStatusReady     = "ready"
 	SessionStatusWorking   = "working"

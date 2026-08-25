@@ -5,3 +5,9 @@ generate:
   strict-server: true
 output-options:
   skip-prune: true
+  exclude-operation-ids:
+    - listManagedModelProviders
+    - putManagedModelProvider
+    - deleteManagedModelProvider
+    - listManagedModelProviderModels
+    - testManagedModelProvider

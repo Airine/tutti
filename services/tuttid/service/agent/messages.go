@@ -64,6 +64,9 @@ func (s *Service) ListMessages(
 	if workspaceID == "" || agentSessionID == "" {
 		return SessionMessagesPage{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return SessionMessagesPage{}, err
+	}
 	if input.Limit < 0 {
 		return SessionMessagesPage{}, ErrInvalidArgument
 	}
@@ -116,6 +119,9 @@ func (s *Service) ListGeneratedFiles(
 	workspaceID = strings.TrimSpace(workspaceID)
 	if workspaceID == "" || input.Limit < 0 {
 		return GeneratedFileList{}, ErrInvalidArgument
+	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return GeneratedFileList{}, err
 	}
 	if input.Limit == 0 {
 		input.Limit = 30

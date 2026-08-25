@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tutti
+Comment=Tutti Local VDI experience PoC
+Exec=/opt/tutti/app/AppRun
+Icon=/opt/tutti/app/tutti
+Terminal=false
+Categories=Development;

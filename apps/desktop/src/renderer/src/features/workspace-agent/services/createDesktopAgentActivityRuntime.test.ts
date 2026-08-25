@@ -49,6 +49,65 @@ test("desktop agent activity runtime hides prompt uploads without archive suppor
   assert.equal(runtime.uploadPromptContent, undefined);
 });
 
+test("desktop agent activity runtime keeps local attachment host capabilities", () => {
+  const runtime = createDesktopAgentActivityRuntime(
+    createWorkspaceAgentActivityService(),
+    {
+      hostFilesApi: {
+        async archiveAgentPromptFile(input) {
+          return {
+            name: input.displayName ?? "attachment",
+            path: "/Users/local/Library/Application Support/Tutti/agent-prompt-assets/ws/attachment",
+            sizeBytes: 1
+          };
+        },
+        async readLocalPreviewFile() {
+          return new Uint8Array();
+        }
+      },
+      runtimeMode: "local"
+    }
+  );
+
+  assert.equal(runtime.capabilities, undefined);
+  assert.equal(runtime.promptContentUploadSupport?.file, true);
+  assert.equal(runtime.promptContentUploadSupport?.image, true);
+  assert.equal(typeof runtime.uploadPromptContent, "function");
+  assert.equal(typeof runtime.readPromptAsset, "function");
+});
+
+test("desktop agent activity runtime removes local attachment hosts in remote mode", () => {
+  let archiveCalls = 0;
+  let readCalls = 0;
+  const runtime = createDesktopAgentActivityRuntime(
+    createWorkspaceAgentActivityService(),
+    {
+      hostFilesApi: {
+        async archiveAgentPromptFile() {
+          archiveCalls += 1;
+          return { name: "secret", path: "/Users/local/secret", sizeBytes: 1 };
+        },
+        async readLocalPreviewFile() {
+          readCalls += 1;
+          return new Uint8Array();
+        }
+      },
+      runtimeMode: "remote"
+    }
+  );
+
+  assert.deepEqual(runtime.capabilities, {
+    canImportExternalSessions: false,
+    canUploadAttachment: false
+  });
+  assert.equal(runtime.promptContentUploadSupport?.file, false);
+  assert.equal(runtime.promptContentUploadSupport?.image, false);
+  assert.equal(runtime.uploadPromptContent, undefined);
+  assert.equal(runtime.readPromptAsset, undefined);
+  assert.equal(archiveCalls, 0);
+  assert.equal(readCalls, 0);
+});
+
 test("desktop agent activity runtime archives prompt file uploads", async () => {
   const archiveInputs: unknown[] = [];
   const runtime = createDesktopAgentActivityRuntime(

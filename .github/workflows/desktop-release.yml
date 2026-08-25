@@ -26,7 +26,7 @@ on:
         required: false
         type: string
       target_commitish:
-        description: Optional commit-ish override
+        description: Optional full SHA; must match the triggering ref's current commit
         required: false
         type: string
       notify_feishu:
@@ -36,8 +36,7 @@ on:
         default: true
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -46,6 +45,8 @@ jobs:
   resolve:
     if: ${{ vars.TUTTI_DESKTOP_RELEASE_WORKFLOW_ENABLED == 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       release_dry_run: ${{ steps.mode.outputs.dry_run }}
       release_make_latest: ${{ steps.release.outputs.release_make_latest }}
@@ -60,12 +61,23 @@ jobs:
       - name: Resolve target commit
         id: target
         shell: bash
+        env:
+          RELEASE_EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_TARGET_COMMITISH: ${{ inputs.target_commitish }}
+          TRIGGER_SHA: ${{ github.sha }}
         run: |
-          release_target="${{ inputs.target_commitish || github.sha }}"
-          echo "release_target=${release_target}" >> "$GITHUB_OUTPUT"
+          requested_target="${REQUESTED_TARGET_COMMITISH:-}"
+
+          if [[ "${RELEASE_EVENT_NAME}" == "workflow_dispatch" && -n "${requested_target}" && "${requested_target}" != "${TRIGGER_SHA}" ]]; then
+            echo "target_commitish must exactly match the triggering ref commit ${TRIGGER_SHA}; arbitrary release targets are not allowed." >&2
+            exit 1
+          fi
+
+          release_target="${TRIGGER_SHA}"
+          printf "release_target=%s\n" "${release_target}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           ref: ${{ steps.target.outputs.release_target }}
           fetch-depth: 0
@@ -123,7 +135,7 @@ jobs:
           fi
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version-file: .node-version
 
@@ -231,6 +243,8 @@ jobs:
     name: Build macOS
     needs: resolve
     runs-on: macos-latest
+    permissions:
+      contents: read
     env:
       TUTTI_DESKTOP_RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
       TUTTI_DESKTOP_RELEASE_TARGET: ${{ needs.resolve.outputs.release_target }}
@@ -239,28 +253,32 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           ref: ${{ env.TUTTI_DESKTOP_RELEASE_TARGET }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version-file: .node-version
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Setup Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: "1.24.5"
           cache-dependency-path: |
             go.work
             go.work.sum
+            packages/agent/daemon/go.mod
+            packages/agent/daemon/go.sum
+            packages/execution/backend/go.mod
             packages/workbench/service/go.mod
             packages/workspace/files/go.mod
             packages/workspace/issues/go.mod
@@ -279,9 +297,10 @@ jobs:
         env:
           APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          if [ -z "${APPLE_API_KEY_P8_BASE64}" ] || [ -z "${APPLE_API_KEY_ID}" ]; then
-            echo "APPLE_API_KEY_P8_BASE64 and APPLE_API_KEY_ID secrets are required for signed macOS releases." >&2
+          if [ -z "${APPLE_API_KEY_P8_BASE64}" ] || [ -z "${APPLE_API_KEY_ID}" ] || [ -z "${APPLE_API_ISSUER}" ]; then
+            echo "APPLE_API_KEY_P8_BASE64, APPLE_API_KEY_ID, and APPLE_API_ISSUER secrets are required for signed macOS releases." >&2
             exit 1
           fi
           apple_api_key_path="${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY_ID}.p8"
@@ -362,7 +381,7 @@ jobs:
           cp apps/desktop/dist/latest-mac.yml "apps/desktop/dist/${TUTTI_DESKTOP_RELEASE_CHANNEL}-mac.yml"
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: tutti-desktop-release-assets-macos
           compression-level: 0
@@ -379,6 +398,10 @@ jobs:
     needs: [resolve, build-macos]
     if: ${{ github.event_name == 'push' || needs.resolve.outputs.release_dry_run != 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       TUTTI_DESKTOP_RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
@@ -390,18 +413,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           ref: ${{ env.TUTTI_DESKTOP_RELEASE_TARGET }}
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version-file: .node-version
 
       - name: Download built artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: tutti-desktop-release-assets-macos
           merge-multiple: true
@@ -410,23 +433,12 @@ jobs:
       - name: Generate checksums
         run: node apps/desktop/scripts/generate-checksums.mjs release-assets
 
-      - name: Install AWS CLI
+      - name: Verify AWS CLI
         if: ${{ env.TUTTI_DESKTOP_RELEASE_ASSETS_S3_BUCKET != '' || env.TUTTI_DESKTOP_RELEASE_ASSETS_S3_PREFIX != '' || env.TUTTI_DESKTOP_RELEASE_ASSETS_BASE_URL != '' }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends unzip
           if ! command -v aws >/dev/null 2>&1; then
-            case "$(uname -m)" in
-              x86_64) awscli_arch="x86_64" ;;
-              aarch64|arm64) awscli_arch="aarch64" ;;
-              *)
-                echo "Unsupported architecture for AWS CLI installer: $(uname -m)" >&2
-                exit 1
-                ;;
-            esac
-            curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${awscli_arch}.zip" -o /tmp/awscliv2.zip
-            unzip -q /tmp/awscliv2.zip -d /tmp
-            sudo /tmp/aws/install --update
+            echo "The GitHub-hosted runner image must provide AWS CLI; downloading executable tooling during the publish job is forbidden." >&2
+            exit 1
           fi
           aws --version
 
@@ -450,7 +462,7 @@ jobs:
           fi
 
       - name: Stage GitHub release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ env.TUTTI_DESKTOP_RELEASE_TAG }}
@@ -465,7 +477,7 @@ jobs:
 
       - name: Configure AWS credentials
         if: ${{ env.TUTTI_DESKTOP_RELEASE_ASSETS_S3_BUCKET != '' || env.TUTTI_DESKTOP_RELEASE_ASSETS_S3_PREFIX != '' || env.TUTTI_DESKTOP_RELEASE_ASSETS_BASE_URL != '' }}
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ env.TUTTI_ARTIFACTS_AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -489,7 +501,7 @@ jobs:
             --output release-summary.json
 
       - name: Upload desktop release summary artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: tutti-desktop-release-summary
           path: release-summary.json
@@ -663,6 +675,9 @@ jobs:
     needs: [resolve, publish]
     if: ${{ needs.publish.result == 'success' && needs.resolve.outputs.notify_feishu == 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     env:
       FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_RELEASE_WEBHOOK_URL }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -679,19 +694,20 @@ jobs:
     steps:
       - name: Checkout notification script
         if: env.FEISHU_WEBHOOK_URL != ''
-        uses: actions/checkout@v6
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           ref: ${{ needs.resolve.outputs.release_target }}
+          persist-credentials: false
 
       - name: Setup Node.js
         if: env.FEISHU_WEBHOOK_URL != ''
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version-file: .node-version
 
       - name: Download built artifacts
         if: env.FEISHU_WEBHOOK_URL != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: tutti-desktop-release-assets-macos
           merge-multiple: true
@@ -699,7 +715,7 @@ jobs:
 
       - name: Download release summary
         if: env.FEISHU_WEBHOOK_URL != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: tutti-desktop-release-summary
           path: release-summary

@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/coder/websocket"
+	executionbackend "github.com/tutti-os/tutti/packages/execution/backend"
 	tuttigenerated "github.com/tutti-os/tutti/services/tuttid/api/generated"
 	"github.com/tutti-os/tutti/services/tuttid/apierrors"
 	workspaceservice "github.com/tutti-os/tutti/services/tuttid/service/workspace"
@@ -161,23 +163,6 @@ type terminalWebSocketClientFrame struct {
 	Type     string `json:"type"`
 }
 
-type terminalWebSocketServerFrame struct {
-	Data        string                                   `json:"data,omitempty"`
-	Error       *string                                  `json:"error,omitempty"`
-	FromSeq     *int64                                   `json:"fromSeq,omitempty"`
-	Seq         *int64                                   `json:"seq,omitempty"`
-	SessionID   string                                   `json:"sessionId"`
-	Status      workspaceservice.TerminalStatus          `json:"status,omitempty"`
-	ToSeq       *int64                                   `json:"toSeq,omitempty"`
-	Type        workspaceservice.TerminalStreamEventType `json:"type"`
-	Code        *int                                     `json:"code,omitempty"`
-	Signal      *string                                  `json:"signal,omitempty"`
-	Cwd         *string                                  `json:"cwd,omitempty"`
-	ProfileID   *string                                  `json:"profileId,omitempty"`
-	RuntimeKind *string                                  `json:"runtimeKind,omitempty"`
-	Title       *string                                  `json:"title,omitempty"`
-}
-
 func (routes daemonRoutes) AttachWorkspaceTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 	routes.api.attachWorkspaceTerminalWebSocket(w, r)
 }
@@ -205,6 +190,10 @@ func (api DaemonAPI) attachWorkspaceTerminalWebSocket(w http.ResponseWriter, r *
 			)
 			return
 		}
+		if !executionbackend.ValidSequenceCursor(parsed) {
+			writeTerminalWebSocketError(w, apierrors.MalformedRequest())
+			return
+		}
 		afterSeq = &parsed
 	}
 
@@ -212,6 +201,11 @@ func (api DaemonAPI) attachWorkspaceTerminalWebSocket(w http.ResponseWriter, r *
 		AfterSeq: afterSeq,
 	})
 	if err != nil {
+		if errors.Is(err, workspaceservice.ErrTerminalAfterSeqNegative) ||
+			errors.Is(err, workspaceservice.ErrTerminalAfterSeqAhead) {
+			writeTerminalWebSocketError(w, apierrors.MalformedRequest())
+			return
+		}
 		writeTerminalWebSocketError(w, apierrors.Classify(err))
 		return
 	}
@@ -230,28 +224,22 @@ func (api DaemonAPI) attachWorkspaceTerminalWebSocket(w http.ResponseWriter, r *
 
 	writeErr := make(chan error, 1)
 	go func() {
+		// Whichever side finishes first owns connection teardown. In particular,
+		// an ended session closes its replay-only event channel; canceling here
+		// unblocks the handler's concurrent Read instead of leaving the WebSocket
+		// open until the client sends another frame.
+		defer cancel()
 		for {
 			select {
 			case <-ctx.Done():
 				writeErr <- nil
 				return
-			case event := <-stream.Events:
-				frame := terminalWebSocketServerFrame{
-					Data:        event.Data,
-					Error:       event.Error,
-					FromSeq:     event.FromSeq,
-					Seq:         event.Seq,
-					SessionID:   event.SessionID,
-					Status:      event.Status,
-					ToSeq:       event.ToSeq,
-					Type:        event.Type,
-					Code:        event.Code,
-					Signal:      event.Signal,
-					Cwd:         event.Cwd,
-					ProfileID:   event.ProfileID,
-					RuntimeKind: event.RuntimeKind,
-					Title:       event.Title,
+			case event, ok := <-stream.Events:
+				if !ok {
+					writeErr <- nil
+					return
 				}
+				frame := generatedTerminalStreamEvent(event)
 				payload, err := json.Marshal(frame)
 				if err != nil {
 					writeErr <- err
@@ -269,7 +257,7 @@ func (api DaemonAPI) attachWorkspaceTerminalWebSocket(w http.ResponseWriter, r *
 		select {
 		case err := <-writeErr:
 			if err != nil {
-				_ = conn.Close(websocket.StatusInternalError, err.Error())
+				_ = conn.Close(websocket.StatusInternalError, "")
 			}
 			return
 		default:
@@ -299,7 +287,7 @@ func (api DaemonAPI) attachWorkspaceTerminalWebSocket(w http.ResponseWriter, r *
 				payload = string(decoded)
 			}
 			if err := api.TerminalService.Write(ctx, workspaceID, terminalID, payload); err != nil {
-				_ = conn.Close(websocket.StatusInternalError, err.Error())
+				_ = conn.Close(websocket.StatusInternalError, "")
 				return
 			}
 		case "resize":
@@ -311,7 +299,7 @@ func (api DaemonAPI) attachWorkspaceTerminalWebSocket(w http.ResponseWriter, r *
 				Cols: *frame.Cols,
 				Rows: *frame.Rows,
 			}); err != nil {
-				_ = conn.Close(websocket.StatusInternalError, err.Error())
+				_ = conn.Close(websocket.StatusInternalError, "")
 				return
 			}
 		case "detach":
@@ -346,6 +334,41 @@ func generatedTerminalSessions(sessions []workspaceservice.TerminalSession) []tu
 	return result
 }
 
+func generatedTerminalStreamEvent(
+	event workspaceservice.TerminalStreamEvent,
+) tuttigenerated.WorkspaceTerminalStreamEvent {
+	result := tuttigenerated.WorkspaceTerminalStreamEvent{
+		Code:      event.Code,
+		Cwd:       event.Cwd,
+		Error:     event.Error,
+		FromSeq:   event.FromSeq,
+		ProfileId: event.ProfileID,
+		Seq:       event.Seq,
+		SessionId: event.SessionID,
+		Signal:    event.Signal,
+		Title:     event.Title,
+		ToSeq:     event.ToSeq,
+		Type:      tuttigenerated.WorkspaceTerminalStreamEventType(event.Type),
+	}
+	if event.Data != "" {
+		data := event.Data
+		result.Data = &data
+	}
+	if event.Type == workspaceservice.TerminalStreamEventOutput {
+		bytesBase64 := base64.StdEncoding.EncodeToString([]byte(event.Data))
+		result.BytesBase64 = &bytesBase64
+	}
+	if event.Status != "" {
+		status := generatedTerminalStatus(event.Status)
+		result.Status = &status
+	}
+	if event.RuntimeKind != nil {
+		runtimeKind := generatedTerminalRuntimeKind(workspaceservice.TerminalRuntimeKind(*event.RuntimeKind))
+		result.RuntimeKind = &runtimeKind
+	}
+	return result
+}
+
 func generatedTerminalSession(session workspaceservice.TerminalSession) tuttigenerated.WorkspaceTerminalSession {
 	return tuttigenerated.WorkspaceTerminalSession{
 		Cols:        session.Cols,
@@ -356,11 +379,22 @@ func generatedTerminalSession(session workspaceservice.TerminalSession) tuttigen
 		LastError:   session.LastError,
 		ProfileId:   session.ProfileID,
 		Rows:        session.Rows,
-		RuntimeKind: tuttigenerated.Local,
+		RuntimeKind: generatedTerminalRuntimeKind(session.RuntimeKind),
 		Status:      generatedTerminalStatus(session.Status),
 		Title:       session.Title,
 		UpdatedAt:   session.UpdatedAt,
 		WorkspaceId: session.WorkspaceID,
+	}
+}
+
+func generatedTerminalRuntimeKind(kind workspaceservice.TerminalRuntimeKind) tuttigenerated.WorkspaceTerminalRuntimeKind {
+	switch kind {
+	case workspaceservice.TerminalRuntimeKindVM:
+		return tuttigenerated.Vm
+	case workspaceservice.TerminalRuntimeKindRemote:
+		return tuttigenerated.Remote
+	default:
+		return tuttigenerated.Local
 	}
 }
 
@@ -404,11 +438,13 @@ func generatedTerminalCloseGuardReason(reason string) tuttigenerated.WorkspaceTe
 }
 
 func generatedTerminalSnapshot(snapshot workspaceservice.TerminalSnapshot) tuttigenerated.WorkspaceTerminalSnapshot {
+	bytesBase64 := base64.StdEncoding.EncodeToString([]byte(snapshot.Data))
 	return tuttigenerated.WorkspaceTerminalSnapshot{
-		Data:      snapshot.Data,
-		FromSeq:   snapshot.FromSeq,
-		ToSeq:     snapshot.ToSeq,
-		Truncated: snapshot.Truncated,
-		UpdatedAt: snapshot.UpdatedAt,
+		BytesBase64: &bytesBase64,
+		Data:        snapshot.Data,
+		FromSeq:     snapshot.FromSeq,
+		ToSeq:       snapshot.ToSeq,
+		Truncated:   snapshot.Truncated,
+		UpdatedAt:   snapshot.UpdatedAt,
 	}
 }

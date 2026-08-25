@@ -39,6 +39,10 @@ import type {
   DesktopWallpaperApi
 } from "@preload/types";
 import type { DesktopCustomWallpaperImage } from "@shared/contracts/ipc";
+import type {
+  DesktopRuntimeMode,
+  RemoteDesktopCapability
+} from "@shared/contracts/runtime";
 import { processCustomWallpaperImage } from "./customWallpaperImageProcessing";
 import type {
   TuttidClient,
@@ -124,6 +128,11 @@ import {
   IAgentsService,
   type IAgentsService as AgentsService
 } from "../../../workspace-agent/services/agentsService.interface.ts";
+import {
+  isWorkspaceWorkbenchLocalFeatureEnabled,
+  resolveWorkspaceAgentGuiProviderRailMode,
+  type WorkspaceWorkbenchRuntimeAccess
+} from "../workspaceWorkbenchRuntimeAccess.ts";
 const workspaceDockNativePreviewMaxWidthPx = 260;
 const workspaceDockNativePreviewMaxHeightPx = 170;
 const workspaceDockNativePreviewTimeoutMs = 2_500;
@@ -158,7 +167,9 @@ export interface WorkspaceWorkbenchHostServiceDependencies {
   repository: DesktopWorkspaceWorkbenchRepository;
   reporterService?: Pick<IReporterService, "trackEvents">;
   richTextAtService: IDesktopRichTextAtService;
+  remoteCapabilities: readonly RemoteDesktopCapability[];
   runtimeApi: DesktopRuntimeApi;
+  runtimeMode: DesktopRuntimeMode;
   wallpaperApi: DesktopWallpaperApi;
 }
 
@@ -182,7 +193,9 @@ export interface WorkspaceWorkbenchHostExternalDependencies {
     "homeDirectory" | "os" | "resolveDroppedEntries" | "resolveDroppedPaths"
   >;
   reporterService?: Pick<IReporterService, "trackEvents">;
+  remoteCapabilities: readonly RemoteDesktopCapability[];
   runtimeApi: DesktopRuntimeApi;
+  runtimeMode: DesktopRuntimeMode;
   wallpaperApi: DesktopWallpaperApi;
 }
 
@@ -260,7 +273,11 @@ export class WorkspaceWorkbenchHostService implements IWorkspaceWorkbenchHostSer
       repository,
       reporterService: externalDependencies.reporterService,
       richTextAtService,
+      remoteCapabilities: Object.freeze([
+        ...externalDependencies.remoteCapabilities
+      ]),
       runtimeApi: externalDependencies.runtimeApi,
+      runtimeMode: externalDependencies.runtimeMode,
       wallpaperApi: externalDependencies.wallpaperApi
     };
     this.dependencies.repository.subscribe(() => {
@@ -277,6 +294,13 @@ export class WorkspaceWorkbenchHostService implements IWorkspaceWorkbenchHostSer
 
   approveWindowClose(): Promise<void> {
     return this.dependencies.hostWindowApi.approveClose();
+  }
+
+  getRuntimeAccess(): WorkspaceWorkbenchRuntimeAccess {
+    return {
+      remoteCapabilities: this.dependencies.remoteCapabilities,
+      runtimeMode: this.dependencies.runtimeMode
+    };
   }
 
   loadAgentGuiProviderTargets(): Promise<readonly AgentGUIProviderTarget[]> {
@@ -314,6 +338,8 @@ export class WorkspaceWorkbenchHostService implements IWorkspaceWorkbenchHostSer
   ): WorkspaceFileReferenceAdapter {
     return createDesktopWorkspaceFileReferenceAdapter({
       hostFilesApi: this.dependencies.hostFilesApi,
+      runtimeApi: this.dependencies.runtimeApi,
+      runtimeMode: this.dependencies.runtimeMode,
       tuttidClient: this.dependencies.tuttidClient,
       workspaceId
     });
@@ -842,6 +868,10 @@ export class WorkspaceWorkbenchHostService implements IWorkspaceWorkbenchHostSer
           },
           providerTargets: input.providerTargets,
           providerTargetsLoading: input.providerTargetsLoading,
+          providerRailMode: resolveWorkspaceAgentGuiProviderRailMode({
+            remoteCapabilities: this.dependencies.remoteCapabilities,
+            runtimeMode: this.dependencies.runtimeMode
+          }),
           comingSoonAgentProviders: input.comingSoonAgentProviders,
           agentProviderStatusService:
             this.dependencies.agentProviderStatusService,
@@ -860,7 +890,9 @@ export class WorkspaceWorkbenchHostService implements IWorkspaceWorkbenchHostSer
           renderFilesNodeBody: (context) =>
             renderFilesNodeBodyRef.current(context),
           richTextAtService: this.dependencies.richTextAtService,
+          remoteCapabilities: this.dependencies.remoteCapabilities,
           runtimeApi: this.dependencies.runtimeApi,
+          runtimeMode: this.dependencies.runtimeMode,
           workspaceId: input.workspaceId
         },
         factories: defaultWorkspaceWorkbenchContributionFactories
@@ -877,6 +909,13 @@ export class WorkspaceWorkbenchHostService implements IWorkspaceWorkbenchHostSer
         this.dependencies.runtimeApi,
         input.workspaceId
       ),
+      dispose: () => {
+        const cached = this.cachedHostInputs.get(input.workspaceId);
+        if (cached?.baseHostInput === baseHostInput) {
+          this.cachedHostInputs.delete(input.workspaceId);
+        }
+        contributionRegistry.dispose();
+      },
       dockPreviewCache,
       dockStateSource: createWorkspaceAgentProviderDockStateSource({
         agentProviderStatusService:
@@ -952,10 +991,15 @@ export class WorkspaceWorkbenchHostService implements IWorkspaceWorkbenchHostSer
       desktopI18n: WorkspaceWorkbenchDesktopI18nRuntime;
     }
   ): WorkspaceWorkbenchHostInput {
+    const localFeaturesEnabled = isWorkspaceWorkbenchLocalFeatureEnabled(
+      this.getRuntimeAccess()
+    );
     const dockSignature = createWorkspaceDynamicDockSignature({
       agentProviderRevision:
         this.dependencies.agentProviderStatusService.getRevision(),
-      apps: this.dependencies.appCenterService.store.apps
+      apps: localFeaturesEnabled
+        ? this.dependencies.appCenterService.store.apps
+        : []
     });
     if (
       cached?.dynamicHostInput &&
@@ -968,24 +1012,26 @@ export class WorkspaceWorkbenchHostService implements IWorkspaceWorkbenchHostSer
     const captureBrowserPreview = this.dependencies.browserApi?.capturePreview;
     const dynamicHostInput = createWorkspaceWorkbenchHostInputWithDockEntries(
       baseHostInput,
-      [
-        ...assignWorkspaceTaskDockSection(
-          createWorkspaceAppCenterDockEntries({
-            appCenterIconUrl: cached?.dockIcons.applications,
-            appCenterService: this.dependencies.appCenterService,
-            captureWebviewPreview: captureBrowserPreview
-              ? (nodeId) => captureBrowserPreview({ nodeId })
-              : undefined,
-            i18n: input.appI18n
-          })
-        ),
-        createWorkbenchLaunchpadDockEntry({
-          label: input.desktopI18n.t(
-            workspaceWorkbenchDesktopI18nKeys.launchpad.dockLabel
-          ),
-          tileIconUrls: cached.dockIcons.launchpadTiles
-        })
-      ]
+      localFeaturesEnabled
+        ? [
+            ...assignWorkspaceTaskDockSection(
+              createWorkspaceAppCenterDockEntries({
+                appCenterIconUrl: cached?.dockIcons.applications,
+                appCenterService: this.dependencies.appCenterService,
+                captureWebviewPreview: captureBrowserPreview
+                  ? (nodeId) => captureBrowserPreview({ nodeId })
+                  : undefined,
+                i18n: input.appI18n
+              })
+            ),
+            createWorkbenchLaunchpadDockEntry({
+              label: input.desktopI18n.t(
+                workspaceWorkbenchDesktopI18nKeys.launchpad.dockLabel
+              ),
+              tileIconUrls: cached.dockIcons.launchpadTiles
+            })
+          ]
+        : []
     );
     cached.dynamicAppI18n = input.appI18n;
     cached.dynamicDockSignature = dockSignature;

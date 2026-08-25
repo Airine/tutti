@@ -262,8 +262,8 @@ func (s *Service) discoverLiveComposerModelsUncached(
 	settings ComposerSettings,
 ) ([]ComposerConfigOptionValue, error) {
 	resolvedCwd := strings.TrimSpace(cwd)
-	if resolvedCwd != "" {
-		resolved, err := s.resolveCwd(ctx, &resolvedCwd)
+	if resolvedCwd != "" || s.SessionCWDResolver != nil {
+		resolved, err := s.resolveSessionCWD(ctx, workspaceID, &resolvedCwd)
 		if err != nil {
 			return nil, err
 		}

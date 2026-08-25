@@ -4,6 +4,53 @@ export type ClientOptions = {
   baseUrl: "http://127.0.0.1:4545" | (string & {});
 };
 
+export type ManagedModelProviderId = "agnes" | "openai" | "anthropic";
+
+export type ManagedModel = {
+  id: string;
+  name: string;
+  provider: ManagedModelProviderId;
+};
+
+export type ManagedModelProviderConfig = {
+  workspaceId: string;
+  provider: ManagedModelProviderId;
+  enabled: boolean;
+  apiKey?: string;
+  hasApiKey: boolean;
+  baseUrl?: string;
+  models: Array<ManagedModel>;
+  updatedAt: string;
+};
+
+export type ManagedModelProviderListResponse = {
+  providers: Array<ManagedModelProviderConfig>;
+};
+
+export type ManagedModelProviderResponse = {
+  provider: ManagedModelProviderConfig;
+};
+
+export type ManagedModelProviderModelsResponse = {
+  models: Array<ManagedModel> | null;
+};
+
+export type ManagedModelProviderOperationResponse = {
+  ok: boolean;
+};
+
+export type PutManagedModelProviderRequest = {
+  enabled: boolean;
+  apiKey?: string | null;
+  baseUrl?: string;
+  models: Array<ManagedModel>;
+};
+
+export type ListManagedModelProviderModelsRequest = {
+  apiKey?: string | null;
+  baseUrl?: string;
+};
+
 export type HealthStatusResponse = {
   service: string;
   status: "ok";
@@ -917,7 +964,14 @@ export type ResizeWorkspaceTerminalRequest = {
 };
 
 export type WorkspaceTerminalSnapshot = {
+  /**
+   * Compatibility text projection of the terminal snapshot. When bytesBase64 is present, bytesBase64 is the authoritative byte-exact payload.
+   */
   data: string;
+  /**
+   * Base64-encoded authoritative raw PTY bytes. Clients must prefer this field over data when it is present.
+   */
+  bytesBase64?: string;
   fromSeq?: number;
   toSeq?: number;
   truncated?: boolean;
@@ -926,6 +980,41 @@ export type WorkspaceTerminalSnapshot = {
 
 export type WorkspaceTerminalSnapshotResponse = {
   snapshot: WorkspaceTerminalSnapshot;
+};
+
+export type WorkspaceTerminalStreamEventType =
+  | "output"
+  | "state"
+  | "gap"
+  | "exit"
+  | "error"
+  | "metadata";
+
+/**
+ * Server-to-client JSON frame sent after the terminal WebSocket upgrade.
+ */
+export type WorkspaceTerminalStreamEvent = {
+  type: WorkspaceTerminalStreamEventType;
+  sessionId: string;
+  /**
+   * Compatibility text projection for output events. When bytesBase64 is present, bytesBase64 is the authoritative byte-exact payload.
+   */
+  data?: string;
+  /**
+   * Base64-encoded authoritative raw PTY bytes. This field is emitted only for output events; clients must prefer it over data when present.
+   */
+  bytesBase64?: string;
+  seq?: number;
+  fromSeq?: number;
+  toSeq?: number;
+  status?: WorkspaceTerminalStatus;
+  error?: string;
+  code?: number;
+  signal?: string;
+  cwd?: string;
+  profileId?: string;
+  runtimeKind?: WorkspaceTerminalRuntimeKind;
+  title?: string;
 };
 
 export type WorkspaceTerminalCloseGuard = {
@@ -1566,10 +1655,16 @@ export type SendWorkspaceAgentSessionInputRequest = {
   };
 };
 
+/**
+ * Text is supported in all runtimes. Image, skill, and mention prompt items are Local-runtime features; fixed-assignment runtimes reject them with `agent_session_feature_denied` until an explicit assignment-scoped capability and asset/reference contract exists. Inline image data is base64; each image and the combined inline image data in one request are limited to 20 MiB decoded.
+ */
 export type AgentPromptContentBlock = {
   type: "text" | "image" | "skill" | "mention";
   text?: string;
   mimeType?: "image/png" | "image/jpeg" | "image/webp";
+  /**
+   * Base64 image bytes. The daemon also enforces a 20 MiB decoded aggregate across all inline images in the request.
+   */
   data?: string;
   attachmentId?: string;
   name?: string;
@@ -1592,6 +1687,16 @@ export type WorkspaceGitPatchTarget =
   | "unstaged"
   | "staged"
   | "staged-and-unstaged";
+
+export type WorkspaceGitDiffStatus = "ready" | "not-git-repo" | "too-large";
+
+export type WorkspaceGitDiffResponse = {
+  status: WorkspaceGitDiffStatus;
+  root: string | null;
+  stagedPatch: string;
+  unstagedPatch: string;
+  untrackedPaths: Array<string>;
+};
 
 export type WorkspaceGitPatchRequest = {
   cwd: string;
@@ -2265,6 +2370,8 @@ export type DeleteIssueManagerContextRefResponse = {
 export type CliCommandId = string;
 
 export type WorkspaceId = string;
+
+export type ManagedModelProviderId2 = ManagedModelProviderId;
 
 export type WorkspaceAppId = string;
 
@@ -3443,6 +3550,223 @@ export type PutWorkspaceWorkbenchResponses = {
 
 export type PutWorkspaceWorkbenchResponse =
   PutWorkspaceWorkbenchResponses[keyof PutWorkspaceWorkbenchResponses];
+
+export type ListManagedModelProvidersData = {
+  body?: never;
+  path: {
+    workspaceID: string;
+  };
+  query?: never;
+  url: "/v1/workspaces/{workspaceID}/managed-model-providers";
+};
+
+export type ListManagedModelProvidersErrors = {
+  /**
+   * Bearer token is missing or invalid
+   */
+  401: ApiErrorResponse;
+  /**
+   * HTTP method is not supported on this route
+   */
+  405: ApiErrorResponse;
+  /**
+   * Managed model provider operation failed
+   */
+  502: ApiErrorResponse;
+  /**
+   * Managed model provider operation failed
+   */
+  503: ApiErrorResponse;
+};
+
+export type ListManagedModelProvidersError =
+  ListManagedModelProvidersErrors[keyof ListManagedModelProvidersErrors];
+
+export type ListManagedModelProvidersResponses = {
+  /**
+   * Managed model provider configurations
+   */
+  200: ManagedModelProviderListResponse;
+};
+
+export type ListManagedModelProvidersResponse =
+  ListManagedModelProvidersResponses[keyof ListManagedModelProvidersResponses];
+
+export type DeleteManagedModelProviderData = {
+  body?: never;
+  path: {
+    workspaceID: string;
+    providerID: ManagedModelProviderId;
+  };
+  query?: never;
+  url: "/v1/workspaces/{workspaceID}/managed-model-providers/{providerID}";
+};
+
+export type DeleteManagedModelProviderErrors = {
+  /**
+   * Managed model provider operation failed
+   */
+  400: ApiErrorResponse;
+  /**
+   * Bearer token is missing or invalid
+   */
+  401: ApiErrorResponse;
+  /**
+   * HTTP method is not supported on this route
+   */
+  405: ApiErrorResponse;
+  /**
+   * Managed model provider operation failed
+   */
+  503: ApiErrorResponse;
+};
+
+export type DeleteManagedModelProviderError =
+  DeleteManagedModelProviderErrors[keyof DeleteManagedModelProviderErrors];
+
+export type DeleteManagedModelProviderResponses = {
+  /**
+   * Managed model provider configuration deleted
+   */
+  200: ManagedModelProviderOperationResponse;
+};
+
+export type DeleteManagedModelProviderResponse =
+  DeleteManagedModelProviderResponses[keyof DeleteManagedModelProviderResponses];
+
+export type PutManagedModelProviderData = {
+  body: PutManagedModelProviderRequest;
+  path: {
+    workspaceID: string;
+    providerID: ManagedModelProviderId;
+  };
+  query?: never;
+  url: "/v1/workspaces/{workspaceID}/managed-model-providers/{providerID}";
+};
+
+export type PutManagedModelProviderErrors = {
+  /**
+   * Managed model provider operation failed
+   */
+  400: ApiErrorResponse;
+  /**
+   * Bearer token is missing or invalid
+   */
+  401: ApiErrorResponse;
+  /**
+   * HTTP method is not supported on this route
+   */
+  405: ApiErrorResponse;
+  /**
+   * Managed model provider operation failed
+   */
+  503: ApiErrorResponse;
+};
+
+export type PutManagedModelProviderError =
+  PutManagedModelProviderErrors[keyof PutManagedModelProviderErrors];
+
+export type PutManagedModelProviderResponses = {
+  /**
+   * Managed model provider configuration
+   */
+  200: ManagedModelProviderResponse;
+};
+
+export type PutManagedModelProviderResponse =
+  PutManagedModelProviderResponses[keyof PutManagedModelProviderResponses];
+
+export type ListManagedModelProviderModelsData = {
+  body?: ListManagedModelProviderModelsRequest;
+  path: {
+    workspaceID: string;
+    providerID: ManagedModelProviderId;
+  };
+  query?: never;
+  url: "/v1/workspaces/{workspaceID}/managed-model-providers/{providerID}/models";
+};
+
+export type ListManagedModelProviderModelsErrors = {
+  /**
+   * Managed model provider operation failed
+   */
+  400: ApiErrorResponse;
+  /**
+   * Bearer token is missing or invalid
+   */
+  401: ApiErrorResponse;
+  /**
+   * HTTP method is not supported on this route
+   */
+  405: ApiErrorResponse;
+  /**
+   * Managed model provider operation failed
+   */
+  409: ApiErrorResponse;
+  /**
+   * Managed model provider operation failed
+   */
+  503: ApiErrorResponse;
+};
+
+export type ListManagedModelProviderModelsError =
+  ListManagedModelProviderModelsErrors[keyof ListManagedModelProviderModelsErrors];
+
+export type ListManagedModelProviderModelsResponses = {
+  /**
+   * Managed model provider models
+   */
+  200: ManagedModelProviderModelsResponse;
+};
+
+export type ListManagedModelProviderModelsResponse =
+  ListManagedModelProviderModelsResponses[keyof ListManagedModelProviderModelsResponses];
+
+export type TestManagedModelProviderData = {
+  body?: never;
+  path: {
+    workspaceID: string;
+    providerID: ManagedModelProviderId;
+  };
+  query?: never;
+  url: "/v1/workspaces/{workspaceID}/managed-model-providers/{providerID}/test";
+};
+
+export type TestManagedModelProviderErrors = {
+  /**
+   * Managed model provider operation failed
+   */
+  400: ApiErrorResponse;
+  /**
+   * Bearer token is missing or invalid
+   */
+  401: ApiErrorResponse;
+  /**
+   * HTTP method is not supported on this route
+   */
+  405: ApiErrorResponse;
+  /**
+   * Managed model provider operation failed
+   */
+  409: ApiErrorResponse;
+  /**
+   * Managed model provider operation failed
+   */
+  503: ApiErrorResponse;
+};
+
+export type TestManagedModelProviderError =
+  TestManagedModelProviderErrors[keyof TestManagedModelProviderErrors];
+
+export type TestManagedModelProviderResponses = {
+  /**
+   * Managed model provider configuration is usable
+   */
+  200: ManagedModelProviderOperationResponse;
+};
+
+export type TestManagedModelProviderResponse =
+  TestManagedModelProviderResponses[keyof TestManagedModelProviderResponses];
 
 export type ListWorkspaceAppsData = {
   body?: never;
@@ -6169,6 +6493,55 @@ export type ListWorkspaceGitBranchesResponses = {
 
 export type ListWorkspaceGitBranchesResponse =
   ListWorkspaceGitBranchesResponses[keyof ListWorkspaceGitBranchesResponses];
+
+export type ReadWorkspaceGitDiffData = {
+  body?: never;
+  path: {
+    workspaceID: string;
+  };
+  query?: never;
+  url: "/v1/workspaces/{workspaceID}/git-diff";
+};
+
+export type ReadWorkspaceGitDiffErrors = {
+  /**
+   * Request payload or parameters are invalid
+   */
+  400: ApiErrorResponse;
+  /**
+   * Bearer token is missing or invalid
+   */
+  401: ApiErrorResponse;
+  /**
+   * Workspace id was not found
+   */
+  404: ApiErrorResponse;
+  /**
+   * HTTP method is not supported on this route
+   */
+  405: ApiErrorResponse;
+  /**
+   * Workspace operation failed in an upstream adapter or command
+   */
+  502: ApiErrorResponse;
+  /**
+   * Required daemon service dependency is unavailable
+   */
+  503: ApiErrorResponse;
+};
+
+export type ReadWorkspaceGitDiffError =
+  ReadWorkspaceGitDiffErrors[keyof ReadWorkspaceGitDiffErrors];
+
+export type ReadWorkspaceGitDiffResponses = {
+  /**
+   * Current bounded workspace git changes
+   */
+  200: WorkspaceGitDiffResponse;
+};
+
+export type ReadWorkspaceGitDiffResponse =
+  ReadWorkspaceGitDiffResponses[keyof ReadWorkspaceGitDiffResponses];
 
 export type ResolveWorkspaceGitPatchSupportData = {
   body?: never;

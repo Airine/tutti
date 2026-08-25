@@ -191,6 +191,23 @@ func DefaultRegistry() Registry {
 			},
 			LoginArgs: []string{"auth", "login"},
 		},
+		agentprovider.Pi: {
+			Provider: agentprovider.Pi, BinaryNames: []string{"pi"},
+			AdapterBinaryNames: []string{"pi-acp"}, AdapterCommand: []string{"pi-acp"},
+			AuthMarkerPaths: []string{"~/.pi/agent/models.json", "~/.pi/agent/auth.json"},
+			LoginArgs:       []string{"--mode", "rpc"},
+		},
+		agentprovider.Penguin: {
+			Provider: agentprovider.Penguin, BinaryNames: []string{"penguin"},
+			AdapterBinaryNames: []string{"penguin-acp"}, AdapterCommand: []string{"penguin-acp"},
+			AuthMarkerPaths: []string{"~/.penguin/config.json"}, LoginArgs: []string{"login"},
+		},
+		agentprovider.KimiCode: {
+			Provider: agentprovider.KimiCode, BinaryNames: []string{"kimi"},
+			AdapterBinaryNames: []string{"kimi"}, AdapterCommand: []string{"kimi", "acp"},
+			AuthMarkerPaths: []string{"~/.kimi/config.toml", "~/.config/kimi/config.toml"},
+			LoginArgs:       []string{"login"},
+		},
 	}
 	providers := agentprovider.All()
 	specs := make([]ProviderSpec, 0, len(providers))

@@ -3,11 +3,17 @@ import { homedir } from "node:os";
 import { statSync } from "node:fs";
 import type { DesktopPlatformApi } from "../types";
 
-export function createPlatformDesktopApi(): DesktopPlatformApi {
+export function createPlatformDesktopApi(options?: {
+  allowLocalFiles?: boolean;
+}): DesktopPlatformApi {
+  const allowLocalFiles = options?.allowLocalFiles !== false;
   return {
-    homeDirectory: homedir(),
+    homeDirectory: allowLocalFiles ? homedir() : "",
     os: process.platform,
     resolveDroppedEntries(files: File[]) {
+      if (!allowLocalFiles) {
+        return [];
+      }
       return files.map((file) => {
         const path = webUtils.getPathForFile(file);
         let kind: "file" | "folder" = "file";
@@ -20,6 +26,9 @@ export function createPlatformDesktopApi(): DesktopPlatformApi {
       });
     },
     resolveDroppedPaths(files: File[]): string[] {
+      if (!allowLocalFiles) {
+        return [];
+      }
       return files.map((file) => webUtils.getPathForFile(file));
     }
   };

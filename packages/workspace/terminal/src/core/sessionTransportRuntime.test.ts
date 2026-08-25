@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type {
   TerminalDataEvent,
+  TerminalExitEvent,
   TerminalStateEvent,
   TerminalSnapshot,
   TerminalTransport
@@ -226,12 +227,71 @@ test("session transport runtime invalidates cached snapshot when a replay gap is
   await waitForTimerTick();
 });
 
+test("session transport runtime permits a new attach after failed state or exit", async () => {
+  let attachCalls = 0;
+  let exitListener: ((event: TerminalExitEvent) => void) | null = null;
+  let stateListener: ((event: TerminalStateEvent) => void) | null = null;
+  const transport = createTransport({
+    async attach() {
+      attachCalls += 1;
+    },
+    onExit(listener) {
+      exitListener = listener;
+      return () => {
+        if (exitListener === listener) {
+          exitListener = null;
+        }
+      };
+    },
+    onState(listener) {
+      stateListener = listener;
+      return () => {
+        if (stateListener === listener) {
+          stateListener = null;
+        }
+      };
+    }
+  });
+  const runtime = acquireTerminalSessionTransportRuntime({
+    detachGraceMs: 0,
+    sessionId: "term-runtime-failed-attach",
+    transport
+  });
+
+  await runtime.attach();
+  requireStateListener(stateListener)({
+    error: null,
+    sessionId: "term-runtime-failed-attach",
+    status: "failed"
+  });
+  await runtime.attach();
+  assert.equal(attachCalls, 2);
+
+  requireExitListener(exitListener)({
+    sessionId: "term-runtime-failed-attach"
+  });
+  await runtime.attach();
+  assert.equal(attachCalls, 3);
+
+  runtime.release();
+  await waitForTimerTick();
+});
+
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   const promise = new Promise<T>((nextResolve) => {
     resolve = nextResolve;
   });
   return { promise, resolve };
+}
+
+function requireExitListener(
+  listener: ((event: TerminalExitEvent) => void) | null
+) {
+  if (listener === null) {
+    assert.fail("expected terminal exit listener to be registered");
+  }
+  return listener;
 }
 
 function createTransport(

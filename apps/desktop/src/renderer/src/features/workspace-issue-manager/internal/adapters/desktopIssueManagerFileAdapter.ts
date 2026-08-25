@@ -3,7 +3,8 @@ import type {
   IssueManagerFileAdapter,
   IssueManagerFileReference
 } from "@tutti-os/workspace-issue-manager/contracts";
-import type { DesktopHostFilesApi } from "@preload/types";
+import type { DesktopHostFilesApi, DesktopRuntimeApi } from "@preload/types";
+import type { DesktopRuntimeMode } from "@shared/contracts/ipc";
 import {
   createDesktopWorkspaceFileReferenceAdapter,
   mapDesktopWorkspaceFileReferenceEntry
@@ -15,41 +16,55 @@ export function createDesktopIssueManagerFileAdapter(input: {
   openWorkspaceFileManager?: (
     reference: IssueManagerFileReference
   ) => Promise<boolean> | boolean;
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
+  runtimeMode: DesktopRuntimeMode;
   workspaceId: string;
 }): IssueManagerFileAdapter {
   const { hostFilesApi, tuttidClient } = input;
   const fileReferenceAdapter =
     createDesktopWorkspaceFileReferenceAdapter(input);
 
+  const localOpenAction: Partial<
+    Pick<IssueManagerFileAdapter, "openReference">
+  > =
+    input.runtimeMode === "local"
+      ? {
+          async openReference(reference: IssueManagerFileReference) {
+            const trimmedPath = reference.path.trim();
+            if (
+              trimmedPath &&
+              !isTerminalReferencePath(trimmedPath) &&
+              input.openWorkspaceFileManager
+            ) {
+              const opened = await input.openWorkspaceFileManager({
+                ...reference,
+                path: trimmedPath
+              });
+              if (opened) {
+                return;
+              }
+            }
+
+            if (isLocalAbsolutePath(trimmedPath)) {
+              await hostFilesApi.openTerminalLink({
+                path: trimmedPath,
+                workspaceID: input.workspaceId
+              });
+              return;
+            }
+
+            await fileReferenceAdapter.openReference?.(reference);
+          }
+        }
+      : {};
+
   return {
     ...fileReferenceAdapter,
-    async openReference(reference) {
-      const trimmedPath = reference.path.trim();
-      if (
-        trimmedPath &&
-        !isTerminalReferencePath(trimmedPath) &&
-        input.openWorkspaceFileManager
-      ) {
-        const opened = await input.openWorkspaceFileManager({
-          ...reference,
-          path: trimmedPath
-        });
-        if (opened) {
-          return;
-        }
-      }
-
-      if (isLocalAbsolutePath(trimmedPath)) {
-        await hostFilesApi.openTerminalLink({
-          path: trimmedPath,
-          workspaceID: input.workspaceId
-        });
-        return;
-      }
-
-      await fileReferenceAdapter.openReference?.(reference);
-    },
+    ...localOpenAction,
     async requestUpload({ mode, targetDirectoryPath, workspaceId }) {
+      if ((await input.runtimeApi.getBackendConfig()).mode === "remote") {
+        return [];
+      }
       const sourcePaths =
         mode === "folder"
           ? await pickDirectoryPaths(hostFilesApi)

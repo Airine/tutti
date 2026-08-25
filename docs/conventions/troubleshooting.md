@@ -43,6 +43,28 @@ Use this shape for new entries:
 
 ## Current Entries
 
+### Enterprise provider rail shows retired or placeholder harnesses
+
+- Symptom:
+  The remote Agent rail exposes a provider that is not installed or approved
+  in the assignment runtime.
+- Root cause:
+  Fixed-assignment targets are projected from
+  `TUTTI_ASSIGNMENT_PROVIDER_MANIFEST`; adding a generic provider identifier or
+  UI icon does not make a harness remotely runnable.
+- Fix:
+  Keep the immutable assignment manifest, runner command policy, pinned runtime
+  image, and manifest verifier on the same approved provider set. Preserve old
+  provider identifiers only when historical Local session compatibility needs
+  them.
+- Validation:
+  Render the remote-client kustomization through
+  `kubernetes/remote-client/verify-manifest.mjs`, query
+  `/v1/agent-targets`, and confirm the provider rail contains exactly the
+  approved assignment targets.
+- References:
+  `docs/architecture/enterprise-sandbox.md`
+
 ### Agent provider picker shows only Claude Code and Codex
 
 - Symptom:
@@ -169,6 +191,141 @@ Use this shape for new entries:
 - References:
   [controller.go](../../packages/agent/daemon/runtime/controller.go)
   [controller_test.go](../../packages/agent/daemon/runtime/controller_test.go)
+
+### ACP terminal settlement races streamed normalizer updates
+
+- Symptom:
+  `go test -race ./runtime/...` reports concurrent access to
+  `acpTurnNormalizer` string builders or tool/compaction maps. In product logs,
+  the same bug can appear as a streamed update arriving after the turn outcome,
+  a duplicated terminal snapshot, or returned events differing from events sent
+  to the activity sink.
+- Quick checks:
+  Identify whether one stack is the ACP/app-server reader goroutine appending a
+  notification while another is the `Exec`/cancel goroutine calling
+  `FinishCompleted`, `FinishFailed`, or `FinishInterrupted`. Also check whether
+  the adapter appends to its returned event slice while the reader invokes the
+  sink.
+- Root cause:
+  Provider notifications and the blocking call result are deliberately handled
+  on different goroutines. Treating the per-turn normalizer or adapter event
+  buffer as goroutine-confined lets terminal settlement race the last streamed
+  assistant, thinking, tool, or compaction update.
+- Fix:
+  Serialize every mutable normalizer operation behind its per-turn mutex and
+  latch the first terminal transition so late reducer updates become no-ops.
+  Separately serialize adapter event-buffer/sink delivery, mark the turn closed
+  once, and make its final outcome the last observable event. Do not repair the
+  race with sleeps or UI-side deduplication.
+- Validation:
+  Add a concurrent normalizer regression that races streamed updates against a
+  terminal call, then run `go test -race ./runtime/...` from
+  `packages/agent/daemon` as well as the ordinary package tests.
+- References:
+  [acp_turn_normalizer.go](../../packages/agent/daemon/runtime/acp_turn_normalizer.go)
+  [standard_acp_adapter.go](../../packages/agent/daemon/runtime/standard_acp_adapter.go)
+  [codex_appserver_adapter.go](../../packages/agent/daemon/runtime/codex_appserver_adapter.go)
+
+### Codex goal state stalls or regresses around asynchronous responses
+
+- Symptom:
+  A `/goal` turn completes or fails, the goal banner still says active, but no
+  continuation turn starts. The continuation test may fail only under parallel
+  load even though increasing its polling timeout sometimes hides the problem.
+  A related failure resumes a paused goal successfully, then the in-memory goal
+  unexpectedly returns to `paused`.
+- Quick checks:
+  Compare the `thread/goal/set` response with `turn/started` and
+  `turn/completed`. If the notifications settle the turn before the response
+  waiter projects `result.goal`, the settle path may have observed an empty
+  session goal and skipped its nudge. For a resume regression, check whether an
+  asynchronous startup `thread/goal/get` captured the old paused goal before
+  `thread/goal/resume`, then applied its response after resume completed.
+- Root cause:
+  App-server responses and notifications share the read loop, but waking the
+  pending response does not schedule the blocked `Exec` goroutine before the
+  reader consumes later notifications. The terminal path can therefore run
+  before `applyGoalUpdate`; returning immediately from the already-settled
+  shell then loses the only continuation schedule. Separately, NoHandler
+  metadata reads run asynchronously; without session identity and revision
+  guards, an older startup read can overwrite a newer pause, resume, update, or
+  clear result.
+- Fix:
+  Coalesce nudge scheduling per settled turn. Let the notification-owned settle
+  path schedule normally, and after applying the goal response retry scheduling
+  when the turn already settled. The per-turn atomic guard must allow the early
+  empty-goal attempt to retry while preventing two actual nudges. Guard
+  asynchronous goal restoration with both the captured live-session identity
+  and a per-session goal revision; increment the revision on every applied
+  update or clear so stale reads cannot resurrect or regress goal state.
+- Validation:
+  Make the scripted app-server deliver goal-turn notifications before the
+  `goal/set` response, wait on event channels rather than polling sleeps, and
+  add a channel-synchronized case where startup goal restore returns after a
+  newer resume. Run both cases repeatedly in ordinary and race modes.
+- References:
+  [codex_appserver_adapter.go](../../packages/agent/daemon/runtime/codex_appserver_adapter.go)
+  [codex_appserver_adapter_test.go](../../packages/agent/daemon/runtime/codex_appserver_adapter_test.go)
+
+### Fast Local Agent process loses stdout before its exit frame
+
+- Symptom:
+  A short-lived provider/helper process exits successfully but its final stdout
+  or stderr bytes are missing, or a transport test intermittently times out
+  waiting for output under parallel load.
+- Quick checks:
+  Inspect whether the transport calls `StdoutPipe`/`StderrPipe`, starts its own
+  read goroutines, and calls `Cmd.Wait` concurrently. Reproduce with a fresh
+  temporary executable that writes a payload larger than one pipe buffer and
+  exits immediately; do not diagnose it by only increasing a wall-clock test
+  timeout.
+- Root cause:
+  `os/exec.Cmd.Wait` is allowed to close pipe descriptors after observing
+  process exit. Calling it concurrently with external pipe readers can race
+  those readers and truncate fast output. Scheduler-dependent test deadlines
+  can hide or amplify the same ordering defect.
+- Fix:
+  Assign concurrency-safe frame writers to `Cmd.Stdout` and `Cmd.Stderr` so
+  `os/exec` owns the copy goroutines. Publish the exit frame only after `Wait`
+  has drained both writers. Tests should synchronize on output and exit frames,
+  not an arbitrary short scheduler timeout.
+- Validation:
+  Assert a fast process's complete multi-buffer payload arrives before its exit
+  frame, then stress the focused Local transport tests in ordinary and race
+  modes and run the full Agent runtime suite.
+
+### Codex turn becomes active again after its terminal notification
+
+- Symptom:
+  A Codex turn has already emitted `turn/completed` and the UI looks settled,
+  but runtime state still contains the same `activeTurnId`. Follow-up sends or
+  cancel operations may then behave as if a ghost turn were running. Tests can
+  reproduce this only under parallel load if they poll for the ID to clear.
+- Quick checks:
+  Compare the ordering of `turn/started`, `turn/completed`, and the matching
+  `turn/start` RPC response. If both notifications are dispatched before the
+  response waiter resumes, inspect whether response handling writes the
+  provider turn ID after terminal settlement already cleared it.
+- Root cause:
+  App-server notifications and RPC responses share the reader, but their
+  consumers run independently. A valid fast-server ordering can settle the
+  local turn before the blocked RPC caller runs. Unconditionally applying the
+  late response then resurrects the provider ID without resurrecting the turn
+  that owned it.
+- Fix:
+  Bind response-derived provider turn IDs only while the exact local turn still
+  owns the session and remains nonterminal. Apply the same scoped binding to
+  normal, goal, review, adopted-turn, and reducer paths. During terminal
+  settlement, preserve the authoritative provider ID as `lastTurnID` before
+  clearing active state so child lifecycle markers retain a valid turn owner.
+- Validation:
+  Make the scripted app-server deterministically dispatch the complete
+  notification stream before the `turn/start` response, assert settled state
+  immediately without polling, then repeat the focused test in ordinary and
+  race modes and run the full runtime suite.
+- References:
+  [codex_appserver_adapter.go](../../packages/agent/daemon/runtime/codex_appserver_adapter.go)
+  [codex_appserver_adapter_test.go](../../packages/agent/daemon/runtime/codex_appserver_adapter_test.go)
 
 ### AgentGUI send blocked by active_turn after settled snapshot
 
@@ -668,6 +825,41 @@ file or directory`. If the CLI path exists but `codex app-server` cannot
 - References:
   [apps.go](../../services/tuttid/service/workspace/apps.go)
   [apps_test.go](../../services/tuttid/service/workspace/apps_test.go)
+
+### Workspace App Runner health checks time out only during full validation
+
+- Symptom:
+  Focused `go test ./service/workspace` runs pass, but `pnpm check:full` reports
+  several healthy App Runner fixtures as `failureReason="healthcheck"` after
+  the full timeout.
+- Quick checks:
+  Inspect `runtime.log`, identify the exact resolved interpreter or runtime,
+  and compare it with `sys.executable` (Python) or the actual managed Node
+  binary. Also compare the failing app port with concurrent loopback listeners
+  before increasing any timeout.
+- Root cause:
+  Full validation creates enough process load that a version-manager shim chain
+  used by a test fixture can consume most of the health-check budget before the
+  test server begins listening. Independently, asking the kernel for an
+  ephemeral port and closing that listener before runtime resolution leaves a
+  time-of-check/time-of-use window in which another process can claim the
+  intended address.
+- Fix:
+  Test fixtures must resolve and delegate directly to the real interpreter
+  reported by `sys.executable` rather than to a version-manager shim. Production
+  startup must keep the loopback listener reserved while resolving the runtime
+  and preparing files and environment, then release it immediately before
+  starting the app process. Do not mask either issue by increasing the
+  health-check timeout.
+- Validation:
+  Verify the fixture path resolves to a real executable, a competing listener
+  cannot bind while the reservation is active, and it can bind after release.
+  Run the healthy Python and managed-Node App Runner cases repeatedly, then
+  rerun `pnpm check:full` under its normal concurrent load.
+- References:
+  [apps_runner.go](../../services/tuttid/service/workspace/apps_runner.go)
+  [apps_runner_helpers.go](../../services/tuttid/service/workspace/apps_runner_helpers.go)
+  [apps_runner_helpers_test.go](../../services/tuttid/service/workspace/apps_runner_helpers_test.go)
 
 ### Workspace app uninstall fails on cached manifest validation
 
@@ -1209,6 +1401,96 @@ delimited by ---`, and the composer skill picker may show partial or
   [desktopWorkspaceUserProjectService.ts](../../apps/desktop/src/renderer/src/features/workspace-user-project/services/internal/desktopWorkspaceUserProjectService.ts)
   [agentGuiConversationProjectResolver.ts](../../packages/agent/gui/agent-gui/agentGuiNode/model/agentGuiConversationProjectResolver.ts)
   [agentGuiConversationListStore.ts](../../packages/agent/gui/contexts/workspace/presentation/renderer/agentGuiConversationList/agentGuiConversationListStore.ts)
+
+### Enterprise Remote Agent fails with `assignment_token_expired`
+
+The LLM assignment token is intentionally short-lived (at most 60 seconds) and
+must never be placed in a long-running Coding CLI environment. The runner starts
+each Agent process with a process-scoped broker credential instead. Its broker
+exchanges a fresh assignment token for every Responses/Messages request and
+retries one expired-token response once. Restarting `runnerd` is only a temporary
+recovery for deployments made before the broker image was installed.
+
+### Enterprise Remote Agent create shows `[object Object]`
+
+- Symptom:
+  Submitting the first prompt from the Remote no-project composer returns to
+  the home composer and shows `[object Object]`; no new daemon session appears.
+- Quick checks:
+  Confirm that the selected project is the no-project option and that the
+  daemon session table has no matching create. Check whether Remote renderer
+  activation called `createUserDocumentsProjectDirectory`; do not log prompt
+  content or serialize opaque credential-bearing errors.
+- Root cause:
+  The Local no-project path creates a managed directory through the desktop
+  host file API. Remote preload intentionally denies that API because the
+  assignment workspace lives behind the Gateway. Calling the Local path aborts
+  activation before daemon submission, and a denied structured error can lose
+  its prototype across the isolated renderer boundary; `String(error)` then
+  becomes `[object Object]`.
+- Fix:
+  Resolve Remote no-project activation directly to the assignment workspace
+  root with `runtimeContext.noProject`, without invoking Local host files.
+  Normalize structured error string fields and otherwise show the localized
+  unknown-error fallback.
+- Validation:
+  Run the Remote no-project activity-service regression and the AgentGUI
+  structured-error presentation regression, then create a real Remote Codex
+  session with the no-project option.
+- References:
+  [workspaceAgentActivityService.ts](../../apps/desktop/src/renderer/src/features/workspace-agent/services/internal/workspaceAgentActivityService.ts)
+  [useAgentGUINodeController.ts](../../packages/agent/gui/agent-gui/agentGuiNode/controller/useAgentGUINodeController.ts)
+
+### Root tools cannot resolve a workspace-owned dependency after a clean install
+
+- Symptom:
+  A repository-root test or helper fails with `ERR_MODULE_NOT_FOUND` for a
+  dependency that is present in a child workspace package, while running the
+  owning package's command succeeds.
+- Quick checks:
+  Compare the helper's file location with the package that declares the missing
+  dependency. Reproduce after a clean `pnpm install`; an old hoisted symlink can
+  hide the ownership error.
+- Root cause:
+  pnpm resolves bare imports from the importing module's package scope. A tool
+  under `tools/scripts` belongs to the root package and must not rely on a
+  dependency declared only by `apps/desktop` or another child workspace.
+- Fix:
+  Keep the dependency in its owning package. If the root tool deliberately
+  launches that package's runtime, resolve it lazily with `createRequire`
+  rooted at the owning package's `package.json`; do not add an unrelated root
+  dependency or depend on hoisting.
+- Validation:
+  Run the focused root tool test and `pnpm test:tools` after restoring a strict
+  workspace install.
+- References:
+  [run-desktop-enterprise-remote-client-smoke.mjs](../../tools/scripts/run-desktop-enterprise-remote-client-smoke.mjs)
+
+### Async side-effect tests exhaust polling before filesystem work runs
+
+- Symptom:
+  A test that starts an asynchronous workflow intermittently reports that an
+  expected callback never ran under `pnpm check:changed`, while the same test
+  usually passes alone. The failure can consume many polling attempts in only a
+  few milliseconds.
+- Quick checks:
+  Look for fixed-count loops around `setImmediate`, `queueMicrotask`, or zero
+  delay timers while the workflow also awaits filesystem, network, or process
+  I/O.
+- Root cause:
+  A count of scheduler turns is not an elapsed-time bound and does not prove an
+  I/O callback had an opportunity to run. Under concurrent validation, a test
+  can exhaust its check-phase polling loop before the owning side effect reaches
+  the I/O phase.
+- Fix:
+  Have the mocked boundary resolve an explicit promise when the observable side
+  effect occurs, and wait on that promise with one bounded wall-clock timeout.
+  Do not hide a product race by merely increasing a spin count.
+- Validation:
+  Repeat the focused test at least 20 times, then run the full package test and
+  `pnpm check:changed` under normal concurrency.
+- References:
+  [electronAuthentication.test.ts](../../apps/desktop/src/main/enterprise/electronAuthentication.test.ts)
 
 ### Electron main/preload crashes on a workspace package `.ts` export
 
@@ -2254,6 +2536,8 @@ information is not available yet`, but `ps` or `lsof` still shows an older
 - References:
   [workspaceFilePreviewNodeController.ts](../../apps/desktop/src/renderer/src/features/workspace-workbench/services/internal/workspaceFilePreviewNodeController.ts)
   [WorkspaceFilePreviewNodeBody.tsx](../../apps/desktop/src/renderer/src/features/workspace-workbench/ui/WorkspaceFilePreviewNodeBody.tsx)
+  [deferredWorkspaceWorkbenchShellRuntimeDispose.ts](../../apps/desktop/src/renderer/src/features/workspace-workbench/services/deferredWorkspaceWorkbenchShellRuntimeDispose.ts)
+  [useWorkspaceWorkbenchShellRuntime.tsx](../../apps/desktop/src/renderer/src/features/workspace-workbench/ui/useWorkspaceWorkbenchShellRuntime.tsx)
 
 ### App update diagnostics flood with identical download progress states
 
@@ -2432,6 +2716,146 @@ target app`. Compare `/Applications/Tutti.app/Contents/Info.plist` with the
   [controller.go](../../packages/agent/daemon/runtime/controller.go)
   [workspaceAgentActivityService.ts](../../apps/desktop/src/renderer/src/features/workspace-agent/services/internal/workspaceAgentActivityService.ts)
   [useAgentGUINodeController.ts](../../packages/agent/gui/agent-gui/agentGuiNode/controller/useAgentGUINodeController.ts)
+
+### Remote export controls miss an HTML preview iframe
+
+- Symptom:
+  Remote mode blocks clipboard, upload, drop, and print in the workspace
+  document, but an HTML file, AgentGUI reference, or incorrectly embedded
+  localhost preview child frame can still copy text, open a file chooser, run
+  script, or call print. A regression may also leave right-click context menus,
+  Enter/Space file-input activation, host device grants, or display capture open.
+- Quick checks:
+  Find every `WorkspaceFilePreviewSurface` producer and inspect whether HTML is
+  rendered through `iframe srcDoc`. Parent-document event capture is not proof
+  that the iframe is covered; focus the child document and repeat copy, file
+  input, drop, and print tests there.
+  Also create `about:blank` and `srcdoc` frames dynamically: Chromium may create
+  their initial document without an observable `onBeforeRequest` callback.
+  Right-click both Remote surfaces, focus a file input and press Enter/Space, and
+  exercise display/device permission requests. Inspect both permission handler
+  families: ordinary permission denial alone is not proof that Electron's
+  device/display handlers or the native macOS display picker are closed.
+- Root cause:
+  An iframe owns a separate document and JavaScript realm. Clipboard/drop/click
+  events do not bubble to the parent, and the child has its own picker,
+  clipboard, `execCommand`, and `window.print` APIs. Main may also retain
+  Ctrl+C for terminal SIGINT, leaving OS copy available inside that child.
+- Fix:
+  Apply a host-level policy at the shared preview surface. Enterprise Remote
+  renders HTML source as escaped inert text and never mounts the active iframe;
+  Local keeps the existing interactive preview. Place the provider above the
+  whole workspace/Agent renderer so portals and every file/reference producer
+  inherit the same decision. The Remote localhost panel must send only
+  assignment/port/relative-path intent. Main resolves and retains the ticket
+  URL, then opens it in the dedicated sandboxed no-bridge preview WebContents
+  with its own ephemeral partition and request/navigation policy; never embed
+  the assignment page in the workspace renderer.
+  As a final Remote window boundary, reject `subFrame`/`object` requests and
+  destroy the window on `frame-created` or subframe navigation. Do not enable
+  preload Node integration in subframes: that would create a broader bridge
+  surface rather than removing the untrusted realm.
+  Keep the isolated preloads' context-menu and file-input key activation
+  capture in both workspace and preview entries. Main must install the shared
+  Remote session permission denial for permission check/request, device grants,
+  and display media with `useSystemPicker: false`, suppress the WebContents
+  context menu, and disable spellcheck. Keep Control+C available for terminal
+  SIGINT while blocking unambiguous native clipboard alternatives such as
+  Control+Insert and Shift+Insert. Keep Shift+Delete available to terminal
+  applications; the isolated preload still denies DOM `cut` events.
+- Validation:
+  Render malicious HTML containing form, file input, script, and print calls
+  under both policies. Assert Local still emits the sandboxed iframe and Remote
+  emits no iframe/form/input/script markup while preserving escaped file text.
+  Also pin the desktop runtime mapping so only Local enables active file HTML.
+  For localhost preview, run the built-preload and enterprise client smokes and
+  assert the separate preview WebContents has no Tutti bridge, cannot use local
+  picker/clipboard/print/context menu/display capture, stays below the preview
+  prefix, and is destroyed and cleared on authorization loss. Run
+  `remoteSessionPermissions.test.ts` to pin all four Electron permission
+  handlers and the disabled native display picker.
+- References:
+  [workspaceFilePreviewSurface.tsx](../../packages/workspace/file-preview/src/react/workspaceFilePreviewSurface.tsx)
+  [workspaceFilePreviewPolicy.tsx](../../packages/workspace/file-preview/src/react/workspaceFilePreviewPolicy.tsx)
+  [WorkspaceWindow.tsx](../../apps/desktop/src/renderer/src/app/windows/workspace/WorkspaceWindow.tsx)
+  [workspaceRemotePreviewContribution.ts](../../apps/desktop/src/renderer/src/features/workspace-workbench/services/internal/workspaceRemotePreviewContribution.ts)
+  [remotePreviewWindow.ts](../../apps/desktop/src/main/windows/remotePreviewWindow.ts)
+  [remotePreviewWindowSecurity.ts](../../apps/desktop/src/main/windows/remotePreviewWindowSecurity.ts)
+  [remoteSessionPermissions.ts](../../apps/desktop/src/main/windows/remoteSessionPermissions.ts)
+
+### Enterprise package retains crash dumps or fails the crash-data policy check
+
+- Symptom:
+  `verify-enterprise-package-layout.mjs` reports that the built main is missing
+  the crash-data retention policy, a private product module can call
+  `crashReporter.start()`, or `tutti-enterprise-crash-*` directories remain
+  after a normal Enterprise client exit.
+- Quick checks:
+  Confirm `productMain.ts` installs `installEnterpriseCrashDataPolicy` before
+  the dynamic private product-module import. Inspect the built Enterprise main
+  for the fixed disabled message, temporary-directory prefix, and `crashDumps`
+  path marker. Do not treat `uploadToServer: false` as a fix: Electron still
+  collects local dumps in that mode.
+- Root cause:
+  Crash reporter initialization is irreversible for the process and monitors
+  later renderer processes. Installing policy after private top-level code or
+  merely disabling upload can therefore retain assignment memory in a local
+  minidump.
+- Fix:
+  Keep crash reporter denial in the fixed public product main, before any
+  private composition code loads. Do not start or replace Electron/process
+  crash reporter from the injected module. Other parameter methods do not
+  capture anything while startup remains impossible, so do not freeze the whole
+  Electron module object. Keep the app-owned PID-bound temporary crash directory
+  and startup/quit cleanup intact; it is mode-`0700` on POSIX and inherits the
+  per-user temp DACL on Windows. Startup cleanup must preserve any directory
+  whose recorded owner process is live and must not remove symbolic links.
+- Validation:
+  Run `crashDataPolicy.test.ts`, the real-Electron Enterprise client smoke, and
+  `build:enterprise:unpack`. The smoke must report
+  `crashReporterDisabled: true`; the package verifier must report
+  `crashReporterStartDisabled: true`. Native forced-crash/minidump inspection
+  and the effective Windows temp-directory DACL remain separate signed-platform
+  acceptance exercises.
+- References:
+  [crashDataPolicy.ts](../../apps/desktop/src/main/enterprise/crashDataPolicy.ts)
+  [productMain.ts](../../apps/desktop/src/main/enterprise/productMain.ts)
+  [verify-enterprise-package-layout.mjs](../../apps/desktop/scripts/verify-enterprise-package-layout.mjs)
+
+### Enterprise package contains a service credential channel
+
+- Symptom:
+  `verify-enterprise-package-layout.mjs` rejects an Enterprise main, preload,
+  or renderer JavaScript asset for a New API/provider, GitLab, JuiceFS, Vault,
+  local-daemon, daemon-capability credential marker, or private-key PEM header.
+- Quick checks:
+  Inspect the named built asset and its source module for the reported marker
+  name without printing any value. Confirm whether private composition code is
+  reading a service credential directly or whether a Local credential path was
+  accidentally pulled into the Enterprise graph.
+- Root cause:
+  Long-lived service credentials and the internal daemon capability belong
+  behind the company boundary. A product module that reads those channels, or a
+  Local dependency imported by the Remote entry, can put that authority in the
+  client process even when the renderer never displays it.
+- Fix:
+  Remove the credential channel from desktop code. Route assignment operations
+  through the authenticated Gateway and keep New API, GitLab, JuiceFS, Vault,
+  and internal daemon authority in their private proxy/broker/service owners.
+  Do not rename or compute the marker to evade the gate. If a longer unrelated
+  identifier or a comment was flagged, add a focused parser regression instead
+  of weakening the fixed marker set.
+- Validation:
+  Run the package-layout tests and rebuild the exact Enterprise package. Require
+  `forbiddenServiceCredentialMarkersAbsent: true` and
+  `rendererInlineScriptsAbsent: true` in the ASAR result. This gate verifies
+  known static channel references only; the protected release must still scan
+  arbitrary secret values and dependencies, and deployed acceptance must
+  inspect process, environment, filesystem, logs, SQLite, and crash dumps.
+- References:
+  [enterprise-runtime-credential-markers.mjs](../../apps/desktop/scripts/enterprise-runtime-credential-markers.mjs)
+  [verify-enterprise-package-layout.mjs](../../apps/desktop/scripts/verify-enterprise-package-layout.mjs)
+  [desktop-release.md](./desktop-release.md)
 
 ### Browser Node focus pings miss iframe-hosted editors
 
@@ -2681,3 +3105,1583 @@ invalid_grant`. Daemon logs may also show an extra `claude-code` process start
   `credentials.effectiveSource` only tracks OAuth material (keychain or
   `.credentials.json`). For API-key/proxy users it stays `"none"` even
   after the fix; a connected session is the success signal, not that field.
+
+### Fixed-assignment provider looks ready but fails on first process start
+
+- Symptom:
+  Enterprise/fixed-assignment provider status reports `ready`, installed, and
+  authenticated, but the first Agent turn fails because the runner, command,
+  or assignment credential is unavailable.
+- Quick checks:
+  Confirm fixed wiring received a `RunnerProviderProbe`, and inspect whether
+  the status snapshot reason came from that probe rather than provider-manifest
+  membership. Then verify the Agent process transport was constructed with the
+  same trusted assignment ID carried by the fixed workspace resolver.
+- Root cause:
+  A provider manifest is authorization and launch policy, not runtime health.
+  Treating a configured command/model entry as evidence of installation or
+  authentication lets stale credentials, a missing image executable, or an
+  unavailable runner appear healthy. Likewise, copying a caller-supplied
+  workspace/room value directly into runner scope makes the transport choose
+  authorization context too late.
+- Fix:
+  Keep the fixed provider catalog policy-only. Obtain readiness exclusively
+  from the required assignment-runner probe and project missing, failed, or
+  inconsistent results as unknown/unavailable. Construct the Agent runner
+  transport with one trusted assignment ID and reject empty or mismatched
+  `RoomID` values before calling the backend.
+- Validation:
+  Cover absent, failing, and inconsistent probes; prove each blocks Agent
+  availability. Cover empty and foreign process scopes and assert the runner
+  starter receives zero calls. Run targeted race tests plus the Agent daemon
+  and `services/tuttid` Go test/build/vet lanes.
+
+### Runner failure exposes a VM path or credential fragment
+
+- Symptom:
+  A failed fixed-assignment Agent, terminal, or Git request returns a raw mTLS,
+  runner, filesystem, environment, command, stdout, or stderr string in an HTTP
+  developer message, Agent `LastError`, terminal metadata, or Git patch result.
+- Quick checks:
+  Inject a canary path and token into each runner client's start/control error
+  and into Git/PTY result fields. Inspect the returned error text,
+  `apierrors.Classify(...).DeveloperMessage`, persisted Agent state, terminal
+  start/exit projection, and Git API result. Also verify `errors.Is` and
+  `errors.As` still find the injected typed cause inside the trusted process.
+- Root cause:
+  Transport causes and diagnostic result fields are not client contracts.
+  Returning them directly lets the generic API classifier copy `err.Error()`
+  into `DeveloperMessage`, lets Agent startup persist it, and lets Git or PTY
+  result mapping echo arbitrary runner strings.
+- Fix:
+  Wrap runner calls with `executionbackend.WrapRunnerError` and a closed
+  operation enum. Preserve the cause only through unwrapping; never concatenate
+  it into the wrapper text. Keep provider stdout as the Agent protocol but
+  suppress runner stderr/lifecycle diagnostics. Validate Git refs, logical
+  roots, and repository-relative result paths, and omit remote Git command
+  output. Derive terminal title/profile from validated request context and
+  project only exit code plus known signals. Do not apply this wrapper to Local
+  backends.
+- Validation:
+  Run the execution-backend, runner-process, runner-Git, runner-terminal, and
+  API-error canary tests under `go test -race`, followed by Agent daemon and
+  `services/tuttid` test/vet/build lanes. The canary must be absent from every
+  public string while typed cause checks continue to pass.
+- References:
+  [errors.go](../../packages/execution/backend/errors.go)
+  [runner_process_transport.go](../../packages/agent/daemon/runtime/runner_process_transport.go)
+  [git_execution_backend_runner.go](../../services/tuttid/service/agent/git_execution_backend_runner.go)
+  [terminal_execution_runner.go](../../services/tuttid/service/workspace/terminal_execution_runner.go)
+
+### Runner starts an Agent process but the daemon never attaches or sends input
+
+- Symptom:
+  Runner logs show that the Agent container was created, but `tuttid` records a
+  `process_start` failure, receives an empty process ID, or the process WebSocket
+  closes with policy status `1008` as soon as the daemon sends `initialize`.
+- Quick checks:
+  Inspect only bounded runner diagnostics: the process-start response key set,
+  process-ID byte count, stream stage, frame type, and WebSocket close status.
+  Never log the process ID, token, command, input, stdout, or stderr. Compare the
+  HTTP response and WebSocket input against the `ExecutionBackend` contract,
+  not the PTY protocol.
+- Root cause:
+  A runner helper can accidentally return `{ created, record }` to a handler
+  that already wraps its result, serializing the public process ACK as a nested
+  object instead of the process record. A second common error is reusing the
+  terminal input decoder: terminal input uses `data`, while Agent process input
+  uses canonical base64 in `bytesBase64`.
+- Fix:
+  Return the exact process record from the start helper and serialize that
+  record once. Keep separate bounded decoders for process and terminal frames;
+  validate canonical base64 before forwarding bytes. Preserve fail-closed
+  behavior for missing identities and malformed frames.
+- Validation:
+  Assert every start ACK field and the process-ID shape in the runner simulation
+  test, then run the public live client smoke. The Agent check succeeds on a
+  completed assistant message for the requested turn; a reusable conversation
+  session may return to a ready/created state instead of becoming permanently
+  `completed`.
+- References:
+  [runnerd server](../../tools/docker-simulations/runnerd/server.mjs)
+  [execution runner client](../../services/tuttid/service/executionrunner/client.go)
+  [remote-client live smoke](../../tools/docker-simulations/scripts/remote-client-live-smoke.mjs)
+
+### Fixed assignment can read trusted-zone files through a Local CLI command
+
+- Symptom:
+  A remote/fixed-assignment caller can invoke an `agent-context.*` CLI command
+  with an absolute image path or workspace symlink and cause `tuttid` to read
+  and encode a file from its own mount namespace. Session/resource output may
+  also reveal daemon physical attachment paths.
+- Quick checks:
+  List CLI capabilities with hidden/integration capabilities included and look
+  for any `agent-context.` ID. Then inspect the provider handlers for direct
+  `os.ReadFile`, `LocalAttachmentPath`, or `localPath` output that bypasses the
+  fixed workspace resolver and runner boundary.
+- Root cause:
+  Capability filtering controls discovery, not invocation. Registering a Local
+  provider in fixed composition leaves every command handler reachable by ID,
+  and Local attachment helpers intentionally operate on daemon-host paths.
+  Logical workspace validation elsewhere does not protect this separate call
+  path.
+- Fix:
+  Do not register the Local `agent-context` provider in fixed composition.
+  Remote AgentGUI uses the assignment-scoped HTTP services instead. If remote
+  CLI support is added later, implement fixed-safe commands that accept only
+  logical assignment paths, read through runner/file-service APIs, and never
+  return a physical path.
+- Validation:
+  Build the real fixed composition, enable hidden capability listing, and prove
+  no `agent-context.` command is present. Invoke representative start/send and
+  session-output IDs through the daemon handler with absolute, symlink, and
+  foreign-assignment inputs and require command-not-found without touching the
+  target.
+- References:
+  [wiring.go](../../services/tuttid/wiring.go)
+  [wiring_execution_test.go](../../services/tuttid/wiring_execution_test.go)
+
+### Fixed assignment exposes Agent history from a foreign workspace
+
+- Symptom:
+  After restoring or reusing a daemon volume, a caller can supply another
+  workspace ID to an Agent session, message, generated-file, section, pin,
+  delete, clear, or attachment endpoint and observe or mutate rows that are not
+  owned by the active assignment.
+- Quick checks:
+  Confirm fixed wiring installed a `FixedAssignmentSessionAccessPolicy` with
+  the same trusted assignment ID as the workspace resolver. Seed a foreign
+  session in the backing store, call each public Agent data API with that
+  workspace ID, and instrument the store: the expected result is canonical
+  session-not-found with zero reader or mutator calls. Also confirm fixed
+  wiring leaves `PromptAttachmentStore` empty.
+- Root cause:
+  File/cwd confinement and the single-workspace catalog do not automatically
+  scope Agent SQLite queries. Agent APIs historically passed their caller's
+  workspace ID directly to session and message repositories, so stale foreign
+  rows remained selectable even though no second workspace appeared in the
+  catalog. Local attachment reads were a separate daemon-host path.
+- Fix:
+  Install the fixed assignment Agent access policy in the composition root and
+  validate workspace ownership before every persisted session/message/file
+  read or mutation. Return not-found for a mismatch so the backing store cannot
+  become an existence oracle. Do not compose the Local attachment store in
+  fixed mode, and reject attachment content and physical-path reads before
+  session lookup until a remote asset contract exists. Keep the policy unset
+  in Local mode.
+- Validation:
+  Run `go test -race ./service/agent -run TestFixedAssignmentSessionAccessPolicy`
+  and the fixed composition test.
+  Tests must prove foreign rows remain unchanged, store call counts stay zero,
+  an existing same-assignment attachment still fails by policy, and Local
+  attachment tests continue to pass.
+- References:
+  [session_access_policy.go](../../services/tuttid/service/agent/session_access_policy.go)
+  [service_attachments.go](../../services/tuttid/service/agent/service_attachments.go)
+  [wiring.go](../../services/tuttid/wiring.go)
+
+### Fixed file validation passes but the operation reaches a different root or entry
+
+- Symptom:
+  Fixed-assignment path checks pass, yet a file read/write reaches a tree that
+  is not the configured assignment root, or recursive copy/delete follows a
+  same-root symlink exchanged into the final name after a type check.
+- Quick checks:
+  Inspect adapter construction for two independent opens of the configured
+  physical path: one used by `openat2`/mount validation and another used by
+  `os.Root` or the real operation. Compare their opened file identities, not
+  just their path strings. For copy/delete, search for `Lstat(name)` followed
+  by `OpenFile(name)` or `OpenRoot(name)`; Go's rooted resolver safely contains
+  a relative symlink but intentionally follows it, which is not the stricter
+  recursive-mutation contract.
+- Root cause:
+  Two individually confined descriptors are not one boundary. The configured
+  path can name different directories between opens, allowing validation to
+  inspect the assignment while the operation remains pinned to another tree.
+  Separately, checking a directory entry and reopening its mutable name lets a
+  concurrent `RENAME_EXCHANGE` substitute a same-root symlink target.
+- Fix:
+  Open one `os.Root` and derive the Linux validation dirfd by opening `.` through
+  that exact root. Keep both descriptors for the adapter lifetime; never reopen
+  the configured path for a second role. For recursive copy/delete, open the
+  final component from an already-pinned parent FD with `O_NOFOLLOW` and Linux
+  `RESOLVE_NO_SYMLINKS`, then recurse using the returned directory FD. Do not
+  clean failed creates or copies by a name another process can replace. Fixed
+  composition must reject Local or marker-only replacement adapters and close
+  the root descriptors during wiring shutdown.
+- Validation:
+  Assert `os.SameFile` for the operation and validation root descriptors, then
+  rename/replace the configured root path and prove reads remain on the original
+  tree. Race a real directory against a same-root relative symlink with Linux
+  `RENAME_EXCHANGE`; copy/delete must never materialize or remove the victim.
+  Also run privileged bind-mount and `/proc` fixtures and require
+  `ErrPathEscapesRoot`.
+- References:
+  [fixed_assignment_files.go](../../services/tuttid/data/workspace/fixed_assignment_files.go)
+  [wiring_composition.go](../../services/tuttid/wiring_composition.go)
+
+### Fixed-assignment daemon refuses startup after an Agent runner interruption
+
+- Symptom:
+  A fixed-assignment `tuttid` restart fails with the stable unresolved Agent
+  runner-process reconciliation error before Agent runtime or HTTP API exposure.
+  Restarting repeatedly produces the same fail-closed result.
+- Quick checks:
+  From privileged operator tooling, inspect aggregate counts and states in
+  `workspace_agent_runner_processes` for the assignment. A `reserved` row means
+  runner start may have happened without a committed process identity; an
+  `active` row means an exact process identity was committed but no explicit
+  exit frame was durably observed. Do not copy launch/process IDs into ordinary
+  logs, tickets, or client-visible diagnostics.
+- Root cause:
+  Fixed Agent startup journals `reserved` before calling the runner, changes it
+  to `active` before exposing the connection, checkpoints each authoritative
+  sequence before delivery, and deletes the row only before delivering an
+  explicit exit frame. A daemon crash, lost activation acknowledgement,
+  persistence failure, stream error, or EOF can therefore leave an intentionally
+  ambiguous row. EOF is not proof that the remote process exited.
+- Fix:
+  Keep the assignment quarantined unless the configured private runner client
+  implements atomic generation settlement. Startup uses the same package-owned
+  client as normal Start/Attach, asks it to fence and reap the exact reserved or
+  active launch generation, requires a matching `Sealed=true` response, deletes
+  the complete old row with an exact SQLite CAS, and finally rechecks ownership
+  plus an empty table. The runner must serialize settle with delayed/retried
+  starts under a monotonic owner fence and retain a generation tombstone through
+  the stale-owner retry window. An ordinary lookup miss, terminate
+  acknowledgement, EOF, attach error, or expired-looking lease is insufficient.
+  Any missing capability, timeout, mismatch, CAS conflict, new row, or storage
+  failure keeps quarantine. After successful settlement, normal provider resume
+  starts a fresh generation; the daemon never attaches the old protocol stream.
+  If the private runner cannot supply those semantics, follow the assignment
+  reset/reprovision runbook. Never delete the SQLite row blindly.
+  The final empty-table read is defense in depth, not a lifetime database lock.
+  Confirm the RWO volume has one daemon owner and that the supervisor has
+  stopped the previous daemon; runner owner fencing must independently reject
+  stale Start/Attach/control calls.
+- Validation:
+  Run `go test -race ./runtime -run 'RunnerProcess(Registry|Settlement)'` from
+  `packages/agent/daemon`, then
+  `go test -race ./data/workspace -run SQLiteAgentRunnerProcess` and
+  `go test -race . -run 'AgentRunnerReconciliation|FixedAssignmentDaemon(Reconciles|Quarantines|Requires)'` from
+  `services/tuttid`. Tests must prove store-before-runner,
+  checkpoint/exit-before-delivery, stable sanitized failures, no Attach during
+  settlement, exact CAS under activation/checkpoint/ABA races, a final empty
+  re-read, and quarantine before runtime/API construction on every ambiguity.
+- References:
+  [runner_process_registry.go](../../packages/agent/daemon/runtime/runner_process_registry.go)
+  [runner_process_settlement.go](../../packages/agent/daemon/runtime/runner_process_settlement.go)
+  [sqlite_agent_runner_processes.go](../../services/tuttid/data/workspace/sqlite_agent_runner_processes.go)
+  [wiring_agent_runner_reconciliation.go](../../services/tuttid/wiring_agent_runner_reconciliation.go)
+  [wiring.go](../../services/tuttid/wiring.go)
+
+### Daemon shutdown leaves a provider or terminal runner process alive
+
+- Symptom:
+  `tuttid` finishes its ordinary shutdown path, but a provider process or PTY
+  whose startup overlapped shutdown remains alive in the Local host or
+  assignment runner. The leaked process may be absent from the shutdown scan
+  even though its start call returned successfully.
+- Quick checks:
+  Gate the process/PTY backend just before startup returns, begin shutdown, and
+  inspect whether shutdown returns before the gate is released. Also attempt a
+  second start after shutdown begins; it must fail immediately instead of
+  entering the backend.
+- Root cause:
+  Snapshot-and-close is not a startup barrier. If shutdown copies the session
+  map while a backend start is still in flight, that start can register its
+  process after the copied set has already been reaped. Closing a report channel
+  independently can similarly race a late enqueue and panic or lose a queued
+  report.
+- Fix:
+  Publish a one-way closing state before waiting for startup ownership handoff.
+  Reject new starts, wait for starts already across the gate, then scan and reap
+  the complete registered set. For Agent reports, seal the queue under the same
+  mutex used by enqueue, close it once, and wait for the worker to drain and
+  flush its coalescer up to the shutdown deadline.
+- Validation:
+  Run the deterministic blocked-start tests, then the targeted race lanes:
+  `go test -race ./runtime -run 'TestControllerShutdown'` from
+  `packages/agent/daemon` and
+  `go test -race ./service/workspace -run 'TestTerminalServiceCloseWaitsForLateCreate'`
+  from `services/tuttid`.
+- References:
+  [controller_shutdown.go](../../packages/agent/daemon/runtime/controller_shutdown.go)
+  [terminal.go](../../services/tuttid/service/workspace/terminal.go)
+
+### Runner control timeout leaves a blocked goroutine and stream alive
+
+- Symptom:
+  A process or PTY input/control path returns after its timeout, but goroutine
+  dumps keep showing a blocked `Send`, `CloseInput`, `Signal`, `Terminate`, or
+  `Kill` transport call. Repeating the failure grows goroutine count and
+  retains the runner stream or credentials.
+- Quick checks:
+  Inspect whether the caller starts the control method in a goroutine and only
+  times out a separate `select`. Then inject a control implementation that
+  blocks until its context is canceled and verify both the method and caller
+  return.
+- Root cause:
+  A timeout around waiting for a goroutine does not cancel the operation inside
+  that goroutine. Without a context in the control contract, the call can block
+  forever even though the outer path appears bounded.
+- Fix:
+  Put `context.Context` on every transport in-flight input/control method and
+  require implementations to honor cancellation. Derive a bounded context at
+  the ownership layer and call the method synchronously; do not leave an
+  uninterruptible cleanup goroutine behind. Require attachment `Close` to
+  promptly unblock `Recv` and return because it has no context parameter.
+- Validation:
+  Use a fake control that waits on `ctx.Done()`, assert the deadline reaches the
+  fake, and run the focused process/PTY cleanup tests under `-race -count=20`.
+- References:
+  [process.go](../../packages/execution/backend/process.go)
+  [runner_process_connection_receive.go](../../packages/agent/daemon/runtime/runner_process_connection_receive.go)
+
+### Terminal memory grows after processes have exited
+
+- Symptom:
+  Repeatedly opening and finishing terminals causes the daemon heap and terminal
+  session map to grow without bound. Old output snapshots remain reachable long
+  after the UI has stopped referring to those sessions.
+- Quick checks:
+  Compare active, starting, and retained-ended manager counts. Confirm capacity
+  is reserved before `StartPTY`, natural exit and explicit termination both
+  enter the ended queue, and the queue length never exceeds the configured
+  retention window. A capacity rejection must not increment backend start
+  calls.
+- Root cause:
+  Bounding each session's scrollback does not bound the service. Keeping every
+  ended session in the manager multiplies the per-session output/replay cap by
+  an unbounded session count. Counting only registered active sessions also lets
+  concurrent backend starts exceed process capacity while they are still in
+  flight.
+- Fix:
+  Reserve active capacity under the manager mutex before invoking the backend.
+  Fail closed when active plus starting reservations reach the limit; never
+  evict a running session to make room. On the first terminal state, append the
+  session to a completion-order retention queue. When the queue exceeds its
+  limit, release the PTY and lifetime context, close retained subscribers, clear
+  output/replay buffers, and only then remove the manager reference.
+- Validation:
+  Test in-flight active-limit rejection, deterministic ended-session eviction,
+  retained attach/snapshot, and repeated create/terminate map bounds. Run
+  `go test -race ./service/workspace -run 'TestTerminalService(ActiveLimit|EvictsEnded|RetainedMap|ConcurrentTerminate)'`
+  from `services/tuttid`.
+- References:
+  [terminal_session_retention.go](../../services/tuttid/service/workspace/terminal_session_retention.go)
+  [terminal_runtime_session.go](../../services/tuttid/service/workspace/terminal_runtime_session.go)
+
+### Idle Local terminal intermittently asks to confirm a foreground process
+
+- Symptom:
+  A command has just exited and the shell prompt is visible, but terminal close
+  briefly reports `foreground-process`, sometimes without a leader command.
+- Quick checks:
+  Compare `TIOCGPGRP` with the shell process group, probe the reported group
+  with signal `0`, and repeat the lookup for a few milliseconds before treating
+  an unresolved group as live work.
+- Root cause:
+  The kernel PTY foreground-group value can briefly retain the process group of
+  a command that exited before the interactive shell reclaims the terminal.
+  A single `TIOCGPGRP` read turns that transition into a flaky confirmation.
+- Fix:
+  Treat `ESRCH` as idle. When the group differs from the shell but its leader is
+  temporarily unresolved, retry the bounded inspection while honoring the
+  request context; remain conservative only after the retry window.
+- Validation:
+  Run
+  `go test -race ./service/workspace -run '^TestTerminalServiceCloseGuardRequiresConfirmationForForegroundProcess$' -count=100`
+  from `services/tuttid`.
+- References:
+  [terminal_foreground_unix.go](../../services/tuttid/service/workspace/terminal_foreground_unix.go)
+
+### A canceled terminal create shuts down every durable terminal
+
+- Symptom:
+  One HTTP client disconnects just after runner PTY startup and all terminal
+  APIs begin returning service-unavailable; existing assignment PTYs are
+  terminated even though SQLite itself is healthy.
+- Quick checks:
+  Block `CreateTerminalRuntime` after `StartPTY` returns, cancel only the request
+  context, and inspect which context reaches the store. Also check whether a
+  rejected runner start calls `Close` without first sending termination.
+- Root cause:
+  Once startup ownership crosses its handoff, the request context no longer
+  owns cleanup. Reusing it for the durable commit misclassifies cancellation as
+  a storage fault. Separately, canceling the attachment lifetime before sending
+  termination can remove the only runner control path and orphan a PTY with no
+  SQLite row.
+- Fix:
+  Claim negotiated-PTY cleanup ownership, send bounded termination, then cancel
+  and close the attachment. Complete the SQLite create with a bounded internal
+  context derived through `context.WithoutCancel`; actual durable failures still
+  fail the complete terminal subsystem closed. Private runner start remains
+  idempotent by assignment/runtime-session and garbage-collects crash-window
+  orphans.
+- Validation:
+  Run the durable caller-cancellation test and the runner rejected-start cleanup
+  test under `-race -count=20`.
+- References:
+  [terminal_execution_start.go](../../services/tuttid/service/workspace/terminal_execution_start.go)
+  [terminal_execution_runner.go](../../services/tuttid/service/workspace/terminal_execution_runner.go)
+  [terminal_durable.go](../../services/tuttid/service/workspace/terminal_durable.go)
+
+### Enterprise login fails before the authorization browser opens on Linux
+
+- Symptom:
+  Remote authentication reports that platform secure credential storage is
+  unavailable even though Electron `safeStorage.isEncryptionAvailable()` is
+  true.
+- Quick checks:
+  After Electron `app` is ready, inspect
+  `safeStorage.getSelectedStorageBackend()` without printing credentials. A
+  result of `basic_text`, `unknown`, or a missing API is intentionally refused.
+- Root cause:
+  Electron can report encryption availability while using Linux `basic_text`,
+  whose hardcoded plaintext-password fallback does not meet the enterprise
+  refresh-credential boundary. `unknown` also means the backend is not ready or
+  cannot be trusted yet.
+- Fix:
+  Provide a working Secret Service/libsecret or KWallet environment and confirm
+  Electron selects `gnome_libsecret`, `kwallet`, `kwallet5`, or `kwallet6`.
+  Do not bypass the check with `--password-store=basic`; Linux remains a
+  synthetic-data VDI PoC rather than the production client boundary.
+- Validation:
+  Run the enterprise Electron authentication tests and the opt-in real
+  safe-storage smoke on the target image. Never include a real refresh token in
+  diagnostic output.
+- References:
+  [electronAuthentication.ts](../../apps/desktop/src/main/enterprise/electronAuthentication.ts)
+  [secureCredentialStore.ts](../../apps/desktop/src/main/enterprise/secureCredentialStore.ts)
+
+### macOS safeStorage smoke hangs on the generic Electron Keychain item
+
+- Symptom:
+  The opt-in Electron `safeStorage` smoke never reaches `app.whenReady()` or its
+  JavaScript timeout, and a process sample is blocked in
+  `SecKeychainFindGenericPassword` during application launch.
+- Quick checks:
+  Confirm the smoke is running the unpackaged Electron binary and inspect only
+  the Keychain service name, never credential values. A generic
+  `Electron Safe Storage` item may be shared with unrelated development apps.
+- Root cause:
+  Unpackaged Electron apps default to the same application name. macOS can
+  block on an existing generic Keychain item's ACL or authorization prompt
+  before JavaScript timers can run.
+- Fix:
+  Give the smoke a fixed, dedicated test application name with `app.setName`
+  before readiness. Do not disable Keychain, switch to plaintext storage, or
+  reuse the production product identity as a test workaround.
+- Validation:
+  Run
+  `pnpm --filter @tutti-os/desktop test:enterprise-safe-storage-smoke` and
+  require an encrypted round trip plus the existing disk canary and file-mode
+  assertions.
+- References:
+  [enterpriseSafeStorageSmoke.mjs](../../apps/desktop/test/enterpriseSafeStorageSmoke.mjs)
+
+### Packaged or Remote desktop exits before Electron becomes ready
+
+- Symptom:
+  Startup exits with a fixed unsafe command-line or environment error before
+  authentication, the daemon, or a workspace window starts. This can happen
+  even when the same diagnostic flag works in an unpackaged Local development
+  run.
+- Quick checks:
+  Inspect only command-line switch and environment variable names, never their
+  values. Look for Chromium debugging/proxy/certificate/extension/profile
+  switches, Node inspector or TLS overrides, Electron logging/run-as-Node
+  variables, updater test controls, or duplicate `tutti-runtime-mode`,
+  `tutti-remote-capabilities`, or `tutti-remote-watermark` arguments.
+- Root cause:
+  A packaged or Remote client must not let launcher-controlled flags reopen a
+  debugging endpoint, change network trust/routing, activate Node behavior, or
+  override verified product policy. Bootstrap therefore applies the closed
+  command-line/environment policy before Electron readiness.
+- Fix:
+  Remove the unsafe launcher input. Do not weaken the packaged/Remote policy to
+  regain a diagnostic workflow; use an unpackaged Local development build in a
+  non-sensitive environment instead. Product-owned Remote values must have one
+  canonical source and appear exactly once.
+- Validation:
+  Run the command-line policy tests. The Linux packaged smoke must reject both
+  `--remote-debugging-port=0` and a forged watermark argument before its normal
+  Local health probe. Signed macOS and Windows installers require their own
+  platform exercises.
+- References:
+  [desktopElectronCommandLinePolicy.ts](../../apps/desktop/src/main/desktopElectronCommandLinePolicy.ts)
+  [smoke-linux-desktop-package.mjs](../../tools/scripts/smoke-linux-desktop-package.mjs)
+
+### The functional Enterprise client runs but has no visible macOS window
+
+- Symptom:
+  The launcher reports `workspace-window.created`, `ready-to-show`, and
+  `did-finish-load`, and the Electron process remains alive, but macOS exposes
+  no on-screen `Tutti Enterprise Sandbox` window.
+- Quick checks:
+  Distinguish a hidden BrowserWindow from a blank renderer. Check the macOS
+  window list for the Electron PID and title; once a window exists, capture it
+  only when the functional product has explicitly disabled content protection.
+  Do not infer visibility from process existence or renderer load events alone.
+- Root cause:
+  The unpackaged functional launcher starts Electron directly with an initially
+  hidden BrowserWindow. On this path the normal readiness flow may complete
+  without the window remaining visible and focused in the active macOS session.
+- Fix:
+  Keep the shared production window flow unchanged. The functional product
+  observer explicitly shows and focuses the window at `ready-to-show`, with one
+  bounded delayed recovery when it is still not visible. Do not use
+  always-on-top, weaken Remote navigation policy, or enable DevTools merely to
+  surface the window.
+- Validation:
+  Require the title and non-zero bounds in the on-screen macOS window list, then
+  verify a screenshot contains the Remote renderer rather than only the window
+  background and watermark.
+- References:
+  [functional product module](../../tools/docker-simulations/remote-client/enterpriseProductModule.ts)
+  [local Enterprise launcher](../../tools/docker-simulations/remote-client/run-local-client.mjs)
+
+### Linux AppImage contains a non-Linux daemon or CLI
+
+- Symptom:
+  A Local AppImage is present, but extraction or startup reports that bundled
+  `tuttid`/`tutti` is not ELF, or Linux cannot execute one of those files.
+- Quick checks:
+  Run `file` on the AppImage and both extracted Go executables. Confirm the
+  package was built on a native Linux host rather than by invoking
+  `build:linux` from macOS.
+- Root cause:
+  Electron-builder can construct a Linux outer package from another host,
+  while the Local preparation step builds its embedded Go daemon and CLI with
+  the host toolchain defaults. The result can therefore look like a Linux
+  artifact but contain Darwin service binaries.
+- Fix:
+  Build Local Linux packages only on native Linux. Keep the early packaging
+  guard fail closed; do not bypass it or relabel host-format binaries. Use the
+  native Linux package-smoke workflow or a controlled Linux build host.
+- Validation:
+  Run `pnpm --filter @tutti-os/desktop build:linux` on Linux, followed by
+  `xvfb-run --auto-servernum pnpm smoke:desktop-linux-package`. Require the
+  smoke to verify ELF for the AppImage, daemon, and CLI before startup.
+- References:
+  [build-desktop-package.sh](../../tools/scripts/build-desktop-package.sh)
+  [desktop-release.md](./desktop-release.md#linux-package-smoke)
+
+### Enterprise Docker smoke sees 404 from a healthy Gateway container
+
+- Symptom:
+  `docker compose up --wait` reports `tutti-sim-gateway` healthy, but the host
+  smoke gets a plain-text 404 from `http://localhost:8080/health`; assignment,
+  WebSocket, LLM-token, and MR checks then fail together.
+- Quick checks:
+  Compare `docker logs tutti-sim-gateway`, `docker port
+tutti-sim-gateway`, `lsof -nP -iTCP:8080 -sTCP:LISTEN`, and `curl
+--noproxy '*' http://127.0.0.1:8080/health`. Also check whether shell HTTP
+  proxy variables omit loopback from `NO_PROXY`, without logging proxy
+  credentials.
+- Root cause:
+  A host service may already own 8080 even when a VM-backed Docker engine
+  reports that it published the same port. Shell proxy routing can make the
+  mismatch harder to recognize. The returned 404 belongs to the wrong local
+  service, not the healthy Gateway container.
+- Fix:
+  Do not stop an unrelated user process. Set the same bounded
+  `TUTTI_SIM_GATEWAY_PORT` override for Compose and `scripts/smoke.mjs`; keep
+  every published mapping loopback-only. The smoke's curl probes must bypass
+  proxies explicitly.
+- Validation:
+  Start with an unused override such as 18080, require the advertised
+  assignment and WebSocket URLs to use it, run the full smoke, inspect that
+  `docker port tutti-sim-gateway 8080/tcp` is exactly
+  `127.0.0.1:<override>`, then remove containers and volumes.
+- References:
+  [docker-compose.yml](../../tools/docker-simulations/docker-compose.yml)
+  [smoke.mjs](../../tools/docker-simulations/scripts/smoke.mjs)
+
+### Remote desktop never opens after the mandatory update check
+
+- Symptom:
+  Authentication succeeds, but Remote bootstrap reports update readiness
+  failure and opens no assignment window. A later updater success does not
+  revive that process.
+- Quick checks:
+  Confirm the channel is `stable`, policy is `auto`, the initial check settles
+  within 30 seconds, status is settled rather than `idle`/`checking`, and
+  `checkedAt` is fresh. During an existing session, check whether `checking`
+  exceeded two minutes or the last successful check exceeded four hours.
+- Root cause:
+  Minimum-version enforcement cannot rely on a configured updater that never
+  completed a current check. Remote composition therefore requires a bounded,
+  fresh initial result and installs a monotonic runtime guard; stale or
+  regressed state invalidates the authorization lease synchronously.
+- Fix:
+  Repair the signed stable update source, platform updater support, time source,
+  or update driver. Restart and reauthenticate after readiness is restored;
+  never restore an invalidated lease from a later status event.
+- Validation:
+  Run update-readiness tests for hung, rejected, stale, `idle`, and long-running
+  `checking` states, plus the desktop service tests that prove backend and
+  window startup never occurs after failure.
+- References:
+  [updateReadiness.ts](../../apps/desktop/src/main/enterprise/updateReadiness.ts)
+  [desktopAppServices.ts](../../apps/desktop/src/main/desktopAppServices.ts)
+
+### Enterprise Remote app remains in the Dock but has no window
+
+- Symptom:
+  After the Enterprise Remote window is backgrounded or minimized, clicking its
+  macOS Dock icon leaves the Electron process active but no workspace window is
+  visible.
+- Quick checks:
+  Inspect the process only through window-count/accessibility state; do not
+  dump renderer storage or credentials. A zero-window process with a healthy
+  main PID indicates that activation did not restore or recreate the primary
+  window. Check the fixed Gateway health endpoint separately.
+- Root cause:
+  The assignment's HttpOnly session cookie is shorter-lived than the desktop
+  refresh credential. A renderer request after the cookie expires can trigger
+  the fail-closed Remote authorization cleanup and destroy windows while the
+  Electron process remains in the Dock. A simple window-count check also
+  misses minimized/hidden windows. The session partition's `webRequest`
+  policy applies to main-process `session.fetch()` too; if the narrowly-scoped
+  `POST /desktop-session` renewal route is omitted, every renewal is cancelled
+  by the renderer egress filter and the same failure appears about 30 seconds
+  after startup.
+- Fix:
+  Remote main renews the assignment session without clearing the renderer
+  partition; the request filter explicitly permits only the assignment-scoped
+  `POST /desktop-session` exchange needed by that main-owned renewal. It also
+  performs one renewal before macOS activation restores or recreates the
+  primary window. Restart and reauthenticate only when the authorization lease
+  was genuinely invalidated by the Gateway.
+- Validation:
+  Run the Remote backend renewal test and lifecycle activation tests. Verify
+  that renewal does not call renderer storage/cache clear, and that a Dock
+  activation restores an existing window instead of opening duplicate startup
+  windows.
+- References:
+  [desktopBackendRuntime.ts](../../apps/desktop/src/main/desktopBackendRuntime.ts)
+  [desktopAppLifecycle.ts](../../apps/desktop/src/main/desktopAppLifecycle.ts)
+  [remoteWorkspaceHttpPolicy.ts](../../apps/desktop/src/main/windows/remoteWorkspaceHttpPolicy.ts)
+
+### Enterprise OIDC refresh times out and requires a desktop restart
+
+- Symptom:
+  Remote authorization is invalidated with the fixed
+  `OIDC credential refresh timed out.` error, and later restore or login
+  attempts in the same process report that a restart is required. Sign Out and
+  Quit may log the fixed
+  `OIDC authorization cleanup failed.` message.
+- Quick checks:
+  Check whether the token endpoint, Keychain/DPAPI adapter, or injected
+  credential persistence exceeded its configured deadline. Record only the
+  operation phase and fixed error class; never print token values, provider
+  response bodies, ciphertext, or underlying storage errors.
+- Root cause:
+  Aborting a promise does not prove that its underlying token or storage work
+  stopped. The enterprise session therefore revokes the known token family and
+  deletes local state through an independent bounded path. A pending save can
+  still poison the serialized credential queue, so every refresh timeout
+  installs a process-lifetime restart latch; a save that remains pending past
+  its compensation window is a cleanup failure. Logout cleanup failure installs
+  the same latch, while a detached late source snapshot may revoke only within
+  the logout epoch that created it.
+- Fix:
+  Repair the non-responsive IdP or secure-store dependency, then use Sign Out
+  and Quit and restart the desktop. Do not bypass the restart latch or convert a
+  cleanup failure into success. Private control-plane offboarding and server
+  token-family revocation remain authoritative if client cleanup cannot finish.
+- Validation:
+  Run the focused OIDC tests for never-settling refresh, load, save, source
+  snapshot ordering, repeated logout, late rotated-token cleanup, and the
+  bounded Sign Out and Quit path. Confirm all boundary errors omit injected
+  canary details and that no reauthentication begins in the timed-out process.
+- References:
+  [oidc.ts](../../apps/desktop/src/main/enterprise/oidc.ts)
+  [oidcRefreshCleanup.ts](../../apps/desktop/src/main/enterprise/oidcRefreshCleanup.ts)
+  [oidcLogoutCleanup.ts](../../apps/desktop/src/main/enterprise/oidcLogoutCleanup.ts)
+  [signOut.ts](../../apps/desktop/src/main/enterprise/signOut.ts)
+
+### Enterprise upgrade requires login again after refresh-state V2 rollout
+
+- Symptom:
+  The first Remote launch after upgrading does not restore the previous OIDC
+  session and opens the authorization browser, even though encrypted credential
+  state exists on disk.
+- Quick checks:
+  Without printing or decrypting token material, confirm the old file was
+  addressed through the raw product credential key or lacks the
+  `TUTTI-OIDC-REFRESH-CREDENTIAL-V2` magic. Check whether issuer, client ID,
+  token endpoint, revocation endpoint, or the product credential namespace
+  changed.
+- Root cause:
+  V1 was bound only to a subject stored beside the token. It could be copied or
+  restored under another provider configuration, so V2 deliberately refuses to
+  refresh or revoke V1, future, malformed, or context-mismatched state. V2 uses
+  a domain-separated context hash and context-derived storage key.
+- Fix:
+  Delete unbound local state without sending it to the currently configured IdP
+  and complete interactive PKCE login. Require the revocation endpoint and
+  enforce the rollout's minimum client version. The IdP/control plane must
+  revoke old token families and enforce rotation/reuse detection; do not build a
+  client-side migration that guesses continuity from the ciphertext itself.
+- Validation:
+  Copy V2 ciphertext across issuer and credential namespaces and restore V1,
+  future, and malformed envelopes. All cases must make zero refresh/revocation
+  calls, delete the local state, and require login. Verify a valid V2 logout
+  still attempts server revocation even when local deletion reports an error.
+- References:
+  [oidcCredentialBinding.ts](../../apps/desktop/src/main/enterprise/oidcCredentialBinding.ts)
+  [oidcCredentialState.ts](../../apps/desktop/src/main/enterprise/oidcCredentialState.ts)
+  [oidc.ts](../../apps/desktop/src/main/enterprise/oidc.ts)
+
+### Remote WebSocket URL resolves but the renderer handshake is blocked
+
+- Symptom:
+  Main successfully obtains a Gateway WSS URL, but the renderer's event or
+  terminal socket is cancelled by the Remote request filter. Reusing the same
+  URL also fails even though its origin is allowlisted.
+- Quick checks:
+  Confirm the URL was returned by the current runtime's ticket client, consumed
+  within 30 seconds, and opened exactly once. Check for a private client that
+  returns the same URL for multiple issuance calls or code that opens a second
+  socket from a cached URL. Remote composition must not carry a development
+  `rendererUrl`; there is deliberately no renderer-origin WS/WSS exception.
+- Root cause:
+  Origin allowlisting alone lets compromised renderer code probe arbitrary
+  same-origin WSS paths. Main therefore registers each validated ticket URL in a
+  bounded monotonic-time registry, and the session request filter atomically
+  consumes that exact URL once. Invalidation clears the registry.
+- Fix:
+  Resolve a fresh ticket for every connect/reconnect and pass the runtime-owned
+  abort signal to the real private fetch. Never cache, replay, or synthesize a
+  same-origin WSS path. Gateway TTL, route/assignment binding, one-shot server
+  consumption, and socket closure remain mandatory.
+- Validation:
+  Assert first consumption succeeds, second consumption and arbitrary
+  same-origin paths fail, duplicate issuance fails within the handoff window,
+  expiry and invalidation clear pending entries, and reconnect requests a new
+  ticket. Also inject a hosted-renderer origin and prove a forged socket still
+  reaches the exact-ticket consumer and fails. Run the Enterprise Remote client
+  smoke to complete a real loopback TLS/WSS handshake with an HttpOnly session
+  cookie and prove replay of that exact URL is denied. The schema-v4 smoke also
+  closes the production renderer event-stream client's first subscribed socket
+  and requires its automatic reconnect to obtain a distinct one-shot ticket and
+  restore the subscription. It separately obtains a terminal ticket through
+  preload/IPC/main, exchanges `input`, `resize`, and sequenced `output` frames,
+  and proves terminal URL replay denial. This is not production Gateway,
+  event/terminal-adapter semantics, runner, or repeated-failure backoff-timing
+  evidence.
+- References:
+  [desktopRemoteWebSocketTicket.ts](../../apps/desktop/src/main/desktopRemoteWebSocketTicket.ts)
+  [workspaceWindowSecurity.ts](../../apps/desktop/src/main/windows/workspaceWindowSecurity.ts)
+
+### A valid Remote REST or preview request is cancelled before reaching the Gateway
+
+- Symptom:
+  A renderer request under the configured Gateway origin fails at the Electron
+  request filter, even though a direct browser test of the private endpoint
+  succeeds.
+- Quick checks:
+  Inspect the final URL, HTTP method, Chromium `resourceType`, assignment path,
+  and advertised capability. Check for nested percent encoding, a trailing or
+  dot segment, a sibling workspace ID, an upload/App/account/CLI/provider-action
+  route, terminal `/ws`, Git patch mutation, or a preview loaded as `xhr`,
+  `media`, or a frame. Also verify `previewBaseUrl` does not equal or contain the
+  API route space.
+- Root cause:
+  Remote main deliberately does not accept every request below `apiBaseUrl`.
+  Renderer code can call native `fetch` without the typed REST helper, so a
+  prefix-only session filter would let that path bypass assignment/capability
+  policy and the helper's nested-encoding checks. Preview URLs carry an HttpOnly
+  session and must remain passive raster image loads rather than a general HTTP
+  relay.
+- Fix:
+  Use only the typed Tutti client and the main preview resolver. Add a real
+  OpenAPI route to the closed main policy when a supported Remote feature needs
+  it; do not widen the API base or preview prefix. Preview must use
+  `GET`/`HEAD` with Chromium resource type `image`. Keep API and preview route
+  spaces disjoint. The Gateway must independently authorize the method, route,
+  assignment, query, and body.
+- Validation:
+  Exercise the method/route matrix in `workspaceWindowSecurity.test.ts`,
+  including sibling/admin paths, nested `%25` encoding, capability omission,
+  upload and terminal `/ws` denial, preview resource types, and legitimate query
+  data. Confirm production `onBeforeRequest` forwards URL, method, and resource
+  type into the structured policy. The Enterprise Remote client smoke must also
+  send allowed and denied probes through real loopback HTTPS and observe server
+  `Set-Cookie` on the next allowed request.
+- References:
+  [remoteWorkspaceHttpPolicy.ts](../../apps/desktop/src/main/windows/remoteWorkspaceHttpPolicy.ts)
+  [workspaceWindowSecurity.ts](../../apps/desktop/src/main/windows/workspaceWindowSecurity.ts)
+
+### Remote preview failure exposes a bearer or private upstream response
+
+- Symptom:
+  A localhost-preview error shown in the renderer contains an Authorization
+  value, private Gateway response body, internal URL, or HTTP-client detail.
+- Quick checks:
+  Inspect the injected main-process preview resolver, not renderer UI first.
+  Search its rejected error text for the current access-token canary and verify
+  whether it actually binds the supplied `AbortSignal` to the private fetch.
+- Root cause:
+  The resolver receives the short-lived Gateway access token in main. Letting
+  its raw rejection cross the runtime IPC seam turns an HTTP-library diagnostic
+  into a credential projection, even though bootstrap config itself is clean.
+- Fix:
+  Catch only at the main-owned resolver boundary, re-check the authorization
+  epoch so invalidation wins, and otherwise throw the fixed
+  `Remote preview request failed.` error. Never log, wrap, interpolate, or copy
+  the private rejection. Pass the runtime-owned abort signal through to the
+  real private request.
+- Validation:
+  Reject with token and response-body canaries and assert neither survives IPC
+  serialization. Then invalidate authorization before a deferred rejection;
+  the signal must be aborted and only `DesktopRemoteAuthorizationError` may
+  surface.
+- References:
+  [desktopBackendRuntime.ts](../../apps/desktop/src/main/desktopBackendRuntime.ts)
+  [desktopBackendRuntime.test.ts](../../apps/desktop/src/main/desktopBackendRuntime.test.ts)
+
+### Enterprise desktop packaging reports that the output lock is owned
+
+- Symptom:
+  An Enterprise package command exits before compilation with
+  `Another Enterprise desktop package build owns the workspace output lock.`
+- Quick checks:
+  Look for another `build-desktop-package.sh` process using the same checkout.
+  Inspect `.tmp/desktop-enterprise-package.lock/owner-pid`; do not delete the
+  directory while that process or any child packager is still active.
+- Root cause:
+  Every Enterprise variant shares `out-enterprise`. The package wrapper uses an
+  atomic directory lock across clean, compile, package, and verification so a
+  concurrent unsigned build cannot replace a signed build's inputs. An abrupt
+  machine shutdown or uncatchable process kill can leave the directory behind.
+- Fix:
+  Let the active build finish. If the recorded process is definitively gone and
+  no Enterprise builder child remains, remove only the stale
+  `.tmp/desktop-enterprise-package.lock` directory and rerun the supported
+  package command. Do not bypass the wrapper or point multiple direct Vite
+  builds at the same checkout.
+- Validation:
+  Start one Enterprise package command and confirm a second command fails
+  before clearing `out-enterprise`. After the first exits normally, confirm the
+  lock is removed and a later command can acquire it.
+- References:
+  [build-desktop-package.sh](../../tools/scripts/build-desktop-package.sh)
+  [desktop-release.md](desktop-release.md)
+
+### A valid CRLF SSE stream fails as malformed JSON or produces empty events
+
+- Symptom:
+  A Responses or Messages stream works with LF fixtures but the contract probe
+  rejects a CRLF stream as invalid JSON, or treats every ordinary line as a
+  complete event.
+- Quick checks:
+  Feed the parser a fragmented `\r\n` pair and a multiline `data:` event. Check
+  whether the blank-line expression can backtrack and reinterpret the `\r` and
+  `\n` of one CRLF pair as two separate line endings.
+- Root cause:
+  An expression such as `(\r\n|\r|\n){2}` can first try CRLF, then backtrack to
+  standalone CR plus standalone LF to satisfy the repetition. One physical
+  line ending is then mistaken for the empty line that terminates an SSE event.
+- Fix:
+  Treat CRLF atomically. Standalone CR must assert that it is not followed by
+  LF, and standalone LF must assert that it is not preceded by CR. Keep partial
+  delimiters buffered across byte chunks and bound total, line, and event size.
+- Validation:
+  Run `node --test tools/scripts/new-api-contract.test.mjs`. The focused test
+  fragments a CRLF pair across chunks, parses multiline JSON data, and checks
+  event-name/type matching and size failures.
+- References:
+  [new-api-contract-sse.mjs](../../tools/scripts/new-api-contract-sse.mjs)
+  [new-api-contract.test.mjs](../../tools/scripts/new-api-contract.test.mjs)
+
+### A modified base64url signature still verifies
+
+- Symptom:
+  A token test changes the final base64url character, but the verifier accepts
+  the token and the decoded signature bytes still match.
+- Quick checks:
+  Decode the original and modified signature segments and compare both the
+  bytes and their canonical re-encoding. Check whether the changed character
+  altered only unused padding bits.
+- Root cause:
+  Permissive base64url decoders may accept multiple textual encodings for the
+  same byte sequence. A byte-only MAC comparison therefore authenticates the
+  bytes but fails to enforce a unique token serialization, so a visibly
+  modified token can remain valid.
+- Fix:
+  Bound and validate the encoded segment, decode it, require
+  `decoded.toString("base64url")` to equal the original segment, then compare the
+  fixed-length MAC with `timingSafeEqual`. Apply the same canonical round trip
+  to the signed payload before parsing claims.
+- Validation:
+  Mutate the final signature character to a different valid base64url
+  character and require rejection, even when the permissive decoder would
+  produce identical bytes. Also retain malformed length, signature mismatch,
+  expiry, audience, and assignment-scope cases.
+- References:
+  [llm-proxy/server.mjs](../../tools/docker-simulations/llm-proxy/server.mjs)
+  [enterprise-docker-simulations.test.mjs](../../tools/scripts/enterprise-docker-simulations.test.mjs)
+
+### Alpine Git broker passes host tests but Smart HTTP returns 502
+
+- Symptom:
+  The Git broker's host-side clone/push test passes, but the built Alpine image
+  returns `git_smart_backend_failed` or HTTP 502 for `info/refs`.
+- Quick checks:
+  Run `git --exec-path` and check for `git-http-backend` inside the actual
+  broker image. Do not infer its presence from `git`, `git-http-fetch`, or a
+  host macOS/Linux Git installation.
+- Root cause:
+  Alpine splits the server-side `git-http-backend` executable into the
+  `git-daemon` package. Installing only `git` still provides clone/push client
+  commands, so zero-Docker host tests can pass while the image lacks its CGI
+  backend.
+- Fix:
+  Install both `git` and `git-daemon` in the broker image. Keep a real Compose
+  smoke that performs authenticated clone and push through the published
+  broker port; syntax and host-process tests alone cannot prove image package
+  contents.
+- Validation:
+  Build the broker image, assert `git-http-backend` exists below
+  `git --exec-path`, then run `node scripts/smoke.mjs` against the complete
+  Docker simulation stack. The Smart HTTP lane must also deny protected-main
+  and non-fast-forward pushes and bind the accepted commit to the Gateway MR
+  response.
+- References:
+  [gitlab-broker/Dockerfile](../../tools/docker-simulations/gitlab-broker/Dockerfile)
+  [smoke.mjs](../../tools/docker-simulations/scripts/smoke.mjs)
+  [enterprise-docker-simulations.test.mjs](../../tools/scripts/enterprise-docker-simulations.test.mjs)
+
+### JuiceFS init exits successfully but the gateway never starts
+
+- Symptom:
+  Compose reports the one-shot JuiceFS init as exited successfully, then the
+  gateway fails with `exec: "gateway": executable file not found`; init logs
+  may also show `--bucket: not found` or a missing `format` argument.
+- Quick checks:
+  Inspect the effective `Path`, `Args`, `Entrypoint`, and `Cmd` for both
+  containers. Run `docker compose config` and confirm the format options are
+  not separate shell lines and the gateway starts the `juicefs` binary rather
+  than a nonexistent `gateway` executable.
+- Root cause:
+  Compose command/entrypoint semantics differ from shell syntax. A multiline
+  `sh -c` value can preserve newlines that turn continuation-looking options
+  into separate commands, while list/string `command: gateway ...` replaces
+  the image command without prepending `juicefs`. A trailing `|| true` can then
+  hide the failed format and satisfy `service_completed_successfully`.
+- Fix:
+  Use `entrypoint: ["juicefs"]` plus an exec-form argument list for both
+  `format` and `gateway`. Let format errors fail the init container. Pass object
+  store credentials through the supported environment rather than literal
+  `$VARIABLE` command arguments, and set the gateway's own MinIO credentials
+  explicitly.
+- Validation:
+  Run `docker compose config --quiet`, the Compose graph unit test, then
+  `docker compose up -d --build --wait` and `node scripts/smoke.mjs`. Both the
+  one-shot init and gateway health dependency must complete without ignored
+  errors.
+- References:
+  [docker-compose.yml](../../tools/docker-simulations/docker-compose.yml)
+  [enterprise-docker-simulations.test.mjs](../../tools/scripts/enterprise-docker-simulations.test.mjs)
+
+### The VDI VM provisions but AppImage or Kasm setup runs out of space
+
+- Symptom:
+  An isolated Linux x86-64 VM starts successfully, but `pnpm install`, Linux
+  desktop packaging, the Kasm image build/pull, or nested Docker fails with
+  `ENOSPC`/`no space left on device`. The VM may have been configured with a
+  large thin disk even though `df` reports only a few GiB free. The current
+  launcher instead stops before copy/build with `vdi_storage_insufficient`,
+  or with `vdi_storage_check_failed` when it cannot measure both roots.
+- Quick checks:
+  Run `df -h` on the virtualization host and inside the VM. Read Docker's root
+  with `docker info --format '{{.DockerRootDir}}'`, then check that filesystem
+  and `docker system df`. Use
+  `docker context inspect --format '{{json .Endpoints.docker.Host}}'` to confirm
+  that the selected daemon is reached through a local absolute Unix socket;
+  TCP, SSH, named-pipe, and relative-socket contexts are rejected as
+  `vdi_remote_docker_denied`. Do this before copying the checkout or installing
+  dependencies; a configured thin-disk maximum is not reserved physical
+  capacity.
+- Root cause:
+  The Phase 1 fixture needs simultaneous space for repository dependencies,
+  the Linux AppImage, the pinned Kasm base and build layers, its profile volume,
+  and the workspace's nested rootless-Docker data. A VM manager can advertise a
+  larger sparse disk while the backing host has too little physical free space
+  to materialize it.
+- Fix:
+  Use a disposable isolated VM backed by at least 20 GiB of real free capacity
+  beyond its base OS, with additional headroom for experiment output. Stop and
+  destroy a failed disposable VM before retrying elsewhere. Select its local
+  Docker Unix-socket context rather than bypassing the endpoint check. Do not
+  weaken the isolated-VM boundary, reuse the host Docker socket, or delete
+  unrelated user data merely to make the PoC fit.
+- Validation:
+  Recheck host, guest, workspace, Docker endpoint, and Docker-root free space;
+  build the Linux AppImage; then run `pnpm vdi:poc -- up`, `verify`, and `down`.
+  Passing the logical preflight is not physical-capacity evidence. Only a
+  completed automated summary plus the closed manual acceptance record counts
+  as Phase 1 evidence.
+- References:
+  [VDI PoC README](../../tools/vdi-poc/README.md)
+  [run-vdi-poc.mjs](../../tools/scripts/run-vdi-poc.mjs)
+
+### The OrbStack reference deployment stays Pending after image builds
+
+- Symptom:
+  `deploy.sh` builds the reference images, then waits until rollout timeout
+  while every Pod remains `Pending`. Scheduler events report an untolerated
+  `node.kubernetes.io/disk-pressure:NoSchedule` taint. Current versions stop at
+  the schedulability preflight before starting image builds.
+- Quick checks:
+  Run `kubectl describe node orbstack`, inspect the `DiskPressure`,
+  `MemoryPressure`, `PIDPressure`, and `Ready` conditions, and check the actual
+  host filesystem with `df -h`. A dynamically sized VM disk is not evidence
+  that its backing macOS filesystem has usable capacity.
+- Root cause:
+  Kubelet adds pressure taints to prevent new Pods when node capacity crosses
+  eviction thresholds. Building several local images before checking the node
+  can consume more of the scarce resource and hide the actual cause behind a
+  five-minute rollout wait.
+- Fix:
+  Free or expand capacity without deleting unrelated user data, then wait for
+  kubelet to clear the pressure condition and taint. Do not add a workload
+  toleration or manually remove a pressure taint while its condition remains
+  true. Re-run `deploy.sh` only after the preflight passes.
+- Validation:
+  Require `check-node-schedulability.sh orbstack` to succeed, confirm the node
+  condition is healthy, and then run the deployment and complete Kubernetes
+  smoke. The helper's unit test must also prove a pressure condition and its
+  scheduling taint fail closed.
+- References:
+  [Kubernetes deployment README](../../tools/docker-simulations/kubernetes/README.md)
+  [check-node-schedulability.sh](../../tools/docker-simulations/kubernetes/check-node-schedulability.sh)
+  [enterprise-docker-simulations.test.mjs](../../tools/scripts/enterprise-docker-simulations.test.mjs)
+
+### KubeVirt Arm64 software-emulation VM stays Starting on `host-passthrough`
+
+- Symptom:
+  On an Apple-silicon Kubernetes node without `/dev/kvm`, KubeVirt creates the
+  `virt-launcher` Pod but the VMI remains `Scheduled` or `Starting`. Events and
+  the compute-container log report that Arm64 QEMU does not support CPU mode
+  `host-passthrough` with the current hypervisor.
+- Quick checks:
+  Confirm the actual Kubernetes node architecture, test whether `/dev/kvm` is
+  exposed inside the node, inspect the KubeVirt
+  `developerConfiguration.useEmulation` value, then read VMI events before
+  changing the VM image or storage. Also check whether the platform is an
+  Apple-silicon VM layer such as OrbStack rather than a dedicated Linux KVM
+  node.
+- Root cause:
+  KubeVirt's Arm64 admission path permits only the `host-passthrough` CPU model,
+  while libvirt requires a software-emulated Arm64 guest to use a QEMU CPU
+  model such as `max`. Enabling `useEmulation` selects QEMU but does not resolve
+  that CPU-model conflict. Host capacity and an Arm64 container disk do not
+  supply hardware virtualization to the nested Kubernetes node.
+- Fix:
+  For production, stop and move the workload to a dedicated Linux node with
+  verified `/dev/kvm`; never label a software-emulation node as hardware
+  verified. For an explicitly acknowledged development smoke only, use the
+  checked-in KubeVirt installer and assignment manifest. They enable the
+  release-coupled Sidecar gate and use a structured `onDefineDomain` XML hook
+  to replace only the final CPU model with QEMU `max`. Do not apply that hook to
+  the production profile or treat it as an isolation/performance workaround.
+- Validation:
+  Require `verify-manifest.mjs` and the KubeVirt tool tests to pass, observe one
+  libvirt domain in `running`, then require the VM to return to `Halted`, its
+  VMI to disappear, both RWO claims to remain bound, and the default service
+  account token mount to remain disabled. Production acceptance additionally
+  requires the hardware preflight and must report software emulation disabled.
+- References:
+  [KubeVirt foundation README](../../tools/enterprise-sandbox/kubevirt/README.md)
+  [KubeVirt on Arm64](https://kubevirt.io/user-guide/cluster_admin/virtual_machines_on_Arm64/)
+  [KubeVirt hook sidecars](https://kubevirt.io/user-guide/user_workloads/hook-sidecar/)
+  [Upstream Arm64 emulation issue](https://github.com/kubevirt/kubevirt/issues/11917)
+
+### The Enterprise Remote Gateway on direct 9443 cannot be reached
+
+- Symptom:
+  `pnpm dev:enterprise-remote` fails before opening Electron because the live
+  backend smoke cannot resolve the direct HTTPS Gateway on port `9443`, or SSH
+  to the configured OrbStack host times out. The Sandbox route is intentionally
+  not served through a CDN/proxy or the default HTTPS port.
+- Quick checks:
+  From the client, run `tailscale status`, `tailscale ping <orbstack-host>`,
+  `ssh -o ConnectTimeout=5 <user>@<orbstack-ip> 'kubectl config current-context'`,
+  and `curl --noproxy '*' -i --max-time 10
+https://sandbox.singularity-x.ai:9443/tutti-sandbox/gateway/health`. On the host, confirm the `orbstack`
+  Kubernetes context, the node is Ready and schedulable, the dedicated Sandbox
+  Certificate is Ready, and the Gateway/OIDC ingress services have ready
+  endpoints.
+- Root cause:
+  The host may be asleep/offline, Tailscale may have no direct or relay path,
+  or the host's `9443 -> apiwebsecure` bridge may be down while the Gateway Pod
+  remains healthy. Retrying the Electron build cannot repair any of these
+  conditions.
+- Fix:
+  Wake or reconnect the host and Tailscale first. Then verify the API TLS
+  Secret, the DNS-only `sandbox.singularity-x.ai` A record, the dedicated
+  Sandbox Certificate, the `apiwebsecure` Ingress annotations, and the host
+  bridge on `9443`; rerun the reference deployment rollout on the OrbStack
+  host, verify Gateway and OIDC health, and only then retry the client smoke.
+  If cert-manager reports DNS-01 propagation failure, test the configured
+  recursive resolver from a cluster Pod; a resolver returning stale NXDOMAIN
+  must be replaced with a reachable public resolver before retrying issuance.
+  Keep the Enterprise client fail-closed; do not bypass its HTTPS/WSS origin
+  checks by pointing it at plaintext port-forwards or `443`.
+- Validation:
+  Require a successful SSH/Kubernetes health check, Gateway `/health`, OIDC
+  discovery, and the complete live smoke before claiming the local Electron
+  experience is available.
+- References:
+  [Remote-client Kubernetes README](../../tools/docker-simulations/kubernetes/README.md)
+  [remote-client live smoke](../../tools/docker-simulations/scripts/remote-client-live-smoke.mjs)
+
+### The Assignment VM fails bundle integrity or exhausts its root disk
+
+- Symptom:
+  The VMI reaches `Running`, but runner, daemon, preview, and LLM health never
+  become ready. The serial console reports either a bundle SHA-256 mismatch or
+  `No space left on device` while extracting `/opt/tutti`.
+- Quick checks:
+  Read the `guest-console-log` container for the current `virt-launcher` Pod,
+  compare the digest in `assignment-runtime-identity` with the artifact
+  server's `SHA256SUMS`, and confirm that the artifact Deployment was recreated
+  after rebuilding its fixed local tag. Distinguish the small ephemeral Ubuntu
+  root disk from the mounted state and workspace claims.
+- Root cause:
+  Applying an unchanged fixed-tag artifact Deployment leaves its old Pod
+  serving the previous bundle while the runtime Secret contains the new
+  digest. After that mismatch is corrected, expanding the Node/Docker bundle
+  directly onto the base image's small root filesystem can still fill it even
+  though the persistent claims have ample capacity. Cloud-init is once-per-root
+  disk, so neither failure recovers inside the same VMI.
+- Fix:
+  Use the checked-in runtime deploy ordering: restart and await the artifact
+  Deployment, halt and delete any current VMI, then start a fresh VMI. Cache and
+  expand the reviewed bundle under `/state/runtime-root` and expose only the
+  fixed `/opt/tutti` and `/opt/enterprise-sandbox` symlinks; do not disable the
+  digest check or enlarge an unrelated workspace claim as a workaround.
+- Validation:
+  Run the runtime-image tool test, require the serial marker
+  `TUTTI_ASSIGNMENT_BOOTSTRAP ready`, and complete the runner, `tuttid`,
+  preview, rootless-process, and LLM proxy smokes from outside the VM.
+- References:
+  [Assignment runtime README](../../tools/enterprise-sandbox/runtime-image/README.md)
+  [runtime deploy](../../tools/enterprise-sandbox/runtime-image/kubernetes/deploy.sh)
+
+### Rootless Docker restarts continuously on an Ubuntu 24.04 Assignment VM
+
+- Symptom:
+  The serial console repeatedly starts and stops
+  `tutti-rootless-docker.service`; the runtime-image loader never completes and
+  the bootstrap does not emit `TUTTI_ASSIGNMENT_BOOTSTRAP ready`.
+- Quick checks:
+  Read the rootless service output from the current `virt-launcher` Pod's
+  `guest-console-log` container and confirm the guest still reports
+  `kernel.apparmor_restrict_unprivileged_userns = 1`.
+- Root cause:
+  Ubuntu 24.04 restricts unprivileged user namespaces unless the executable has
+  an AppArmor `userns` grant. Docker's DEB supplies the RootlessKit profile, but
+  the Assignment development image uses checksum-pinned static rootless extras,
+  so it must install the equivalent profile itself.
+- Fix:
+  Let bootstrap load the checked-in profile for the exact resolved
+  `/state/runtime-root/opt/tutti/docker/rootlesskit` path before starting the
+  service, and fail if the stable `/opt/tutti` entry no longer resolves there.
+  Do not turn off `kernel.apparmor_restrict_unprivileged_userns` globally. Keep
+  rootless service output in the user journal and emit only a bounded tail to
+  the serial console when bootstrap cannot start it.
+- Validation:
+  Require the manifest verifier and runtime-image tests to enforce the scoped
+  profile, then recreate the VMI and require the full rootless Docker and LLM
+  smoke suites to pass.
+- References:
+  [Docker rootless troubleshooting](https://docs.docker.com/engine/security/rootless/troubleshoot/)
+  [Assignment runtime README](../../tools/enterprise-sandbox/runtime-image/README.md)
+
+### A non-root terminal cannot access the Assignment rootless Docker socket
+
+- Symptom:
+  `docker compose version` works in the terminal container, but `docker version`
+  reports permission denied for `/run/tutti-docker/docker.sock`. `stat` inside
+  the container shows the socket as group `0` while the terminal joins a
+  different supplemental group.
+- Root cause:
+  A rootless daemon's host user/group and its IDs inside the daemon user
+  namespace are not interchangeable. Leaving the socket on the daemon's guest
+  group makes a bind-mounted socket appear as root-owned inside its child
+  container, so the non-root terminal cannot use it.
+- Fix:
+  Start the rootless daemon with the reviewed numeric socket group and join that
+  same in-namespace group in the terminal container. Do not make the socket
+  world-writable, run the terminal as root, or expose a VM/cluster host Docker
+  socket.
+- Validation:
+  Recreate the VMI so cloud-init installs the updated user unit, then require
+  the live Remote-client smoke to observe both a Docker server version and a
+  Compose version through the terminal PTY.
+- References:
+  [Assignment runtime README](../../tools/enterprise-sandbox/runtime-image/README.md)
+  [Docker daemon CLI reference](https://docs.docker.com/reference/cli/dockerd/)
+
+### The Assignment VM loads its offline archive but cannot find a digest image
+
+- Symptom:
+  `docker load` completes, but `tutti-runtime-images.service` fails an image
+  inspection or runner later tries to pull a digest while the VM is intended to
+  use only its reviewed offline archive.
+- Quick checks:
+  Extract `manifest.json` from `runtime-images-arm64.tar` and inspect
+  `RepoTags`. A digest-only source saved by Docker can appear with an empty tag
+  list even though all of its content is present.
+- Root cause:
+  Docker's save/load archive restores repository tags, not a runnable registry
+  digest association for an input that had no saved tag. Inspecting or running
+  the original `name@sha256:...` reference after the offline load therefore
+  fails or reaches the network.
+- Fix:
+  During the checksum-pinned artifact build, tag the two already digest-pulled
+  fixture images with the exact reviewed local tags before `docker save`. Permit
+  those values in runner only behind `TUTTI_REFERENCE_LOCAL_IMAGE=1`; never
+  accept arbitrary tag overrides, and keep production defaults digest-pinned.
+- Validation:
+  Require the archive loader to inspect all three local identities, complete
+  its marker, and pass a real runner process plus terminal smoke inside the VM.
+  Keep the archive SHA-256 check ahead of `docker load`.
+- References:
+  [Assignment runtime build](../../tools/enterprise-sandbox/runtime-image/build.sh)
+  [Assignment runtime README](../../tools/enterprise-sandbox/runtime-image/README.md)
+
+### Assignment workspace initialization cannot create its README
+
+- Symptom:
+  `tutti-workspace-init.service` exits immediately and its serial diagnostic
+  reports failure on the first write below `/workspace`, even though the PVC
+  mountpoint was created with the intended owner before mounting.
+- Quick checks:
+  Compare the owner of the mounted filesystem root with the VM `sandbox` UID,
+  then distinguish guest UID `1000` from rootless Docker's subordinate-ID map.
+- Root cause:
+  Mounting an ext4 volume hides the ownership of the pre-created mountpoint.
+  A fresh filesystem root is owned by root, and container UID `1000` maps to
+  subordinate UID `100999` when the rootless daemon itself is guest UID `2000`;
+  granting an ACL to guest UID `1000` authorizes the wrong account.
+- Fix:
+  Set ownership after the mount, remove the unrelated guest-UID ACL, and grant
+  access/default ACLs to the `sandbox` service account plus only the exact
+  mapped agent/terminal and execution UIDs. Apply default ACLs only to
+  directories so later bootstraps remain idempotent when files already exist.
+- Validation:
+  Require `TUTTI_WORKSPACE_INIT ready`, then start both a runner process and a
+  terminal container that write only below the fixed workspace root.
+- References:
+  [Assignment runtime bootstrap](../../tools/enterprise-sandbox/runtime-image/kubernetes/bootstrap.sh)
+  [Assignment runtime README](../../tools/enterprise-sandbox/runtime-image/README.md)
+
+### An Assignment VM is ready but its runtime Service has no Endpoint
+
+- Symptom:
+  The serial console reports `TUTTI_ASSIGNMENT_BOOTSTRAP ready`, yet the
+  `assignment-runtime` EndpointSlice contains no addresses and every
+  cluster-side smoke request times out.
+- Quick checks:
+  Compare the Service and NetworkPolicy selectors with the actual
+  `virt-launcher` Pod labels. Do not assume `vm.kubevirt.io/name` equals the
+  `VirtualMachine` resource name when the guest has an explicit hostname.
+- Root cause:
+  A generated KubeVirt name label can reflect the VMI/guest identity rather
+  than the longer controller object name. Selecting it couples product routing
+  to controller-specific label semantics and silently produces an empty
+  Service.
+- Fix:
+  Select the conjunction of the domain-owned assignment label and
+  `app.kubernetes.io/component=assignment-vm` in the Service, every VM-facing
+  NetworkPolicy, and operational discovery. This also avoids matching the
+  assignment's artifact Pod, which carries the assignment label but not the VM
+  component.
+- Validation:
+  Require one ready EndpointSlice address and complete the external runner,
+  daemon, preview, and rootless-process smoke.
+- References:
+  [Assignment runtime manifest](../../tools/enterprise-sandbox/runtime-image/kubernetes/runtime.yaml)
+  [Assignment runtime README](../../tools/enterprise-sandbox/runtime-image/README.md)
+
+### Rootless Docker rejects `--cpus` because no cgroup driver is active
+
+- Symptom:
+  Runner health succeeds, but every bounded process or terminal start returns
+  `docker_start_failed`; a controlled terminal diagnostic reports that
+  `NanoCPUs` cannot be set because the CPU scheduler/cgroup is unavailable.
+- Quick checks:
+  Inspect `docker info` for cgroup v2 and a `systemd` cgroup driver. Verify the
+  daemon belongs to `user@<uid>.service`, not a system unit with `User=`.
+- Root cause:
+  Docker supports rootless cgroup limits only with cgroup v2 and a systemd user
+  manager. A system-level unit that merely switches `User=` can launch the
+  daemon, but it is an unsupported topology and does not provide the controller
+  delegation Docker needs for `--cpus`, `--memory`, and `--pids-limit`.
+- Fix:
+  Enable linger for the sandbox account, install Docker as a systemd user unit,
+  and delegate exactly `cpu cpuset io memory pids` from `user@.service`. Keep the
+  per-container limit flags; do not remove them to make a smoke pass.
+- Validation:
+  Start a bounded runner process and terminal with all three limit classes,
+  then inspect the resulting cgroup placement before accepting a production
+  image.
+- References:
+  [Docker rootless resource limits](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources)
+  [Assignment runtime README](../../tools/enterprise-sandbox/runtime-image/README.md)
+
+### Assignment New API smoke returns 503, 403, or 400 before the first delta
+
+- Symptom:
+  The VM LLM proxy and private token exchange are healthy, but a live protocol
+  request fails before any SSE delta. New API can return `503` when no channel
+  matches the token routing group, `403` when the native issuer user has no
+  quota even though the issued token does, or `400` when an upstream Responses
+  channel rejects a request shorthand or unsupported optional parameter.
+- Quick checks:
+  Use the bounded request ID from the proxy failure to find the New API relay
+  row. Inspect only active channel names/model lists/routing groups and the
+  issued token's status/group/model-limit/quota metadata; never select or print
+  channel keys or token keys. Check the non-loginable issuer user's remaining
+  quota separately from the short token's quota.
+- Root cause:
+  New API channel selection, native user quota, token quota, model limits, and
+  the upstream provider's accepted request shape are independent gates. Passing
+  assignment-token exchange does not prove any later gate. Some Responses
+  providers require a structured `input_text` message list and reject optional
+  fields that the wider Responses schema permits.
+- Fix:
+  Bind the operator policy to one already approved routing group while keeping
+  the token's exact model limit. Provision a finite non-loginable issuer
+  ceiling without replay-based refill, and use the provider-tested structured
+  request shape. Do not widen the model list, enable cross-group retry, grant
+  unlimited quota, or expose the raw relay response merely to make a smoke pass.
+- Validation:
+  Require real Responses streaming/function-call/client-cancel, Messages
+  streaming/tool-use, and local denied-model checks through the VM. Retain only
+  bounded request IDs and event counts, then revoke the tokens and deactivate
+  the disposable policy.
+- References:
+  [New API token exchange](../../tools/enterprise-sandbox/new-api-token-exchange/README.md)
+  [Assignment runtime live smoke](../../tools/enterprise-sandbox/runtime-image/README.md)
+
+### Removing Secret data leaves a credential copy in the apply annotation
+
+- Symptom:
+  A JSON patch removes workload identity keys from `Secret.data`, but a metadata
+  inspection still finds the previous base64 values under
+  `kubectl.kubernetes.io/last-applied-configuration`.
+- Quick checks:
+  Inspect only the current data key names and whether the annotation key exists;
+  do not print the Secret or annotation value. This commonly follows a prior
+  `kubectl apply` of a generated Secret followed by a narrow data-key removal.
+- Root cause:
+  The apply annotation is an independent serialized copy of the previously
+  applied object. Removing live data fields does not rewrite that metadata.
+- Fix:
+  After the compare-before-remove identity patch, apply an idempotent merge
+  patch that sets the exact apply annotation to `null`. Do this for every source
+  and destination Secret carrying the disposable identity; do not replace the
+  whole annotations map or skip the ownership preflight.
+- Validation:
+  Require zero projected identity key names and an absent apply annotation in
+  every destination, while confirming unrelated Secret keys and retained RWO
+  volumes still exist.
+- References:
+  [Contract-test identity projection](../../tools/enterprise-sandbox/runtime-image/kubernetes/project-contract-test-new-api-identity.sh)
+
+### SSH-scoped `kubectl port-forward` leaves the remote loopback port occupied
+
+- Symptom:
+  A subsequent assignment smoke reports that its local proxy never becomes
+  ready, while the remote host reports `bind: address already in use` for the
+  previous port-forward. The orphaned `kubectl` process has parent PID 1 after
+  the SSH client exits.
+- Quick checks:
+  Identify the unique launcher Pod through the domain-owned assignment and
+  component labels, then list only exact `kubectl port-forward` command lines
+  for that Pod and VM-only port. Do not solve this by publishing the LLM proxy
+  through a Service or Ingress.
+- Root cause:
+  Terminating the local SSH process does not reliably terminate the remote
+  `kubectl` child when the remote shell/session disconnects.
+- Fix:
+  Choose a per-run remote loopback port, keep the workstation port local-only,
+  and on every exit kill only the anchored, exact kubectl command containing the
+  validated launcher Pod and selected port. Continue using a unique stable-label
+  Pod query and reject empty, multiple, or malformed results.
+- Validation:
+  Run the live smoke twice and require no matching remote port-forward process
+  after either run. Confirm port 8085 remains absent from Gateway/public ingress
+  and that its Assignment Service path is allowed only by the exact self-VM
+  NetworkPolicy.
+- References:
+  [Assignment runtime live-smoke wrapper](../../tools/enterprise-sandbox/runtime-image/kubernetes/run-live-new-api-smoke.sh)
+
+### Codex in a rootless Agent container repeatedly reconnects to the VM LLM proxy
+
+- Symptom:
+  The VM LLM proxy and direct New API contract smoke pass, but an Agent turn
+  emits `Codex connection interrupted. Reconnecting...` five times and no new
+  assignment-token exchange row appears.
+- Quick checks:
+  Compare the runner's child provider URL with the network namespace that owns
+  the Codex process. If the runner passes `127.0.0.1:8085`, that address points
+  at the child container, not the Assignment VM.
+- Root cause:
+  Loopback addresses are namespace-local. A host service URL that works for
+  `runnerd` is not automatically valid inside a rootless child container, and
+  enabling broad host-loopback access would expose unrelated VM services.
+- Fix:
+  Route the child through the assignment-scoped Kubernetes Service and resolve
+  it before process launch. Keep port `8085` behind a NetworkPolicy whose source,
+  destination, and policy selector are all the same exact Assignment VM labels;
+  do not add the port to Gateway ingress or enable RootlessKit host loopback.
+- Validation:
+  Require the direct New API protocol smoke and the full Remote-client smoke.
+  The latter must complete a real Codex app-server turn from the rootless Agent
+  container while terminal Docker, PTY, file, Git, Preview, REST, and WSS checks
+  remain green.
+- References:
+  [Assignment runtime manifest](../../tools/enterprise-sandbox/runtime-image/kubernetes/runtime.yaml)
+  [Assignment runtime README](../../tools/enterprise-sandbox/runtime-image/README.md)
+
+### Remote AgentGUI reports unavailable sessions in a fixed Assignment
+
+- Symptom:
+  The Remote workspace opens, but the AgentGUI session rail reports that
+  sessions are unavailable. The daemon request for
+  `agent-session-sections` returns `400` with
+  `invalid agent session request: user project reader is unavailable`.
+- Quick checks:
+  Inspect the Gateway deployment's effective `TUTTID_URL` before changing a
+  reference daemon. If it resolves to an Assignment runtime Service, compare
+  that VM's daemon health and session-section response with any standalone
+  `tuttid-full` reference deployment; a healthy reference Pod does not prove
+  which backend serves the desktop.
+- Root cause:
+  Fixed-assignment Remote composition intentionally omits the Local-only user
+  project reader. Treating that optional reader as required makes project
+  discovery fail the entire native AgentGUI section projection, including
+  assignment conversations that do not depend on Local projects.
+- Fix:
+  Project zero user-project sections when the reader is absent while retaining
+  pinned and conversation sections. When the Gateway targets a KubeVirt
+  Assignment runtime, rebuild the reviewed runtime artifact, update its
+  checksum identity, and recreate the VMI so the guest loads the new daemon;
+  restarting a standalone reference daemon alone cannot update that route.
+- Validation:
+  Require the Gateway-routed session-section request to return `200` with the
+  expected assignment conversation sections, then complete and remove a
+  disposable real Agent turn through the same Gateway and VM runtime.
+- References:
+  [Enterprise Sandbox architecture](../architecture/enterprise-sandbox.md)
+  [Assignment runtime README](../../tools/enterprise-sandbox/runtime-image/README.md)
+
+### Remote Harness selection starts the wrong Agent or asks for local login
+
+- Symptom:
+  A newly enabled Harness appears in AgentGUI, but its process logs look like
+  Codex, or Claude Code reports `Authentication required` even though the
+  assignment LLM gateway is healthy.
+- Quick checks:
+  Inspect the runtime image through the Docker Engine used by `runnerd`, not
+  only through the Kubernetes-node Docker context. Confirm its entrypoint is
+  the Harness dispatcher. For Claude Code, confirm the child receives
+  `ANTHROPIC_BASE_URL` and a process-scoped `ANTHROPIC_AUTH_TOKEN` without
+  printing either value. Compare the model in ACP `session/new` with the model
+  in the brokered Anthropic Messages request; matching AgentGUI state alone is
+  not proof that Claude Code used the assignment-selected model.
+- Root cause:
+  The reference runner launches child containers through the assignment's
+  nested Docker Engine. Rebuilding only the node-side image leaves the nested
+  engine on an older Codex-only image. Separately, an OpenAI-compatible token
+  environment does not satisfy Claude Code's Anthropic transport contract.
+  Claude Code can also accept a custom model in ACP metadata but silently fall
+  back to its built-in Sonnet model when its Sonnet/Opus/Haiku aliases are not
+  mapped to the assignment-selected New API model.
+- Fix:
+  Load the signed runtime image into the exact nested engine after every image
+  rebuild. Derive the Anthropic base URL from the process broker route and
+  inject the short-lived broker token as `ANTHROPIC_AUTH_TOKEN`; never copy a
+  user's Claude credential into the assignment. Send the selected model in
+  `claudeCode.options.model` and the compatibility `extraArgs.model`, and map
+  `ANTHROPIC_MODEL` plus all three `ANTHROPIC_DEFAULT_*_MODEL` aliases to that
+  same model in the per-session Claude options environment. Keep the Messages
+  proxy validator aligned with real Claude Code request fields and bounded
+  JSON Schema keys such as `$schema`; do not weaken assignment model checks.
+- Validation:
+  Run ACP `initialize` inside the nested engine and require the selected
+  Harness identity in `agentInfo`. Then complete a real turn through Gateway
+  and verify the runner log records the same provider and model without a
+  login prompt or fallback model request.
+
+### Pi starts in Remote mode but never produces an assistant reply
+
+- Symptom:
+  Pi is shown as available, but a turn either exits after `Unknown modeId:
+auto`, retries without reaching New API, or receives `400`/`403` before the
+  first response delta.
+- Quick checks:
+  Inspect the runtime image in the nested Docker Engine and require both
+  `pi-acp` and `pi`; the ACP package does not contain the Pi CLI it launches.
+  Confirm ACP `session/new` advertises the selected model as
+  `tutti-sandbox/<model>`, and inspect only the New API request id/status and
+  quota metadata. Do not print assignment tokens or request content.
+- Root cause:
+  Pi exposes ACP `session/set_mode` as a thinking-level channel, so forwarding
+  Tutti's permission tier `auto` is invalid. Pi also namespaces custom models
+  by provider and otherwise resolves an unqualified model to its built-in
+  OpenAI provider. Finally, Pi sends `max_output_tokens` from model metadata;
+  the reference token pre-authorizes that entire budget while New API's current
+  Responses compatibility channel rejects the optional field upstream.
+- Fix:
+  Install and pin the Pi CLI beside `pi-acp`; do not send permission tiers via
+  Pi's `session/set_mode`; map assignment model ids to the `tutti-sandbox`
+  provider; cap the reference Pi request at 4096 output tokens. Validate the
+  bounded field in the LLM proxy, then omit it only at the known New API
+  Responses compatibility hop. Keep the short assignment token as the
+  authoritative server-side model/quota boundary.
+- Validation:
+  Ask a normal-language question through the public Gateway and require a real
+  non-fixture assistant answer. Verify the runner selected
+  `tutti-sandbox/<model>`, New API returned a successful Responses stream, and
+  the answer is not `TUTTI_AGENT_RUNTIME_OK`.
+
+### Codex completes Remote turns but warns that assignment model metadata is missing
+
+- Symptom:
+  A Codex turn completes through the assignment LLM proxy, but AgentGUI shows
+  `Model metadata for ... not found` and warns that fallback metadata can
+  degrade performance.
+- Quick checks:
+  Inspect the Codex app-server process arguments inside the runner-owned child
+  container. Confirm `model_catalog_json` names an absolute file baked into the
+  Agent Runtime image, then use `codex debug models` with that path and require
+  every assignment-allowed model slug. Rebuilding only `runnerd` does not add
+  the file to the nested Docker Engine's runtime image.
+- Root cause:
+  The Tutti model picker and LLM proxy allowlist do not populate Codex's own
+  model metadata manager. Unknown slugs still route successfully, but Codex
+  deliberately emits a fallback-metadata warning for every such turn.
+- Fix:
+  During the Agent Runtime image build, read the catalog bundled with the
+  pinned Codex version and generate a static assignment catalog from it. Keep
+  the bundled base instructions and native metadata for known slugs, clone a
+  compatible bundled entry for assignment aliases, and override only bounded
+  policy data such as slug, display name, context window, input modalities,
+  and disabled search/service tiers. Pass the baked catalog path on every
+  Codex app-server launch. Do not hide the warning in AgentGUI or copy LLM
+  credentials into the catalog.
+- Validation:
+  Run real, fresh Codex sessions for at least one custom alias and one
+  non-OpenAI model. Require the expected assistant completion and absence of
+  the fallback-metadata warning in persisted session messages. Historical
+  warning messages in older sessions are intentionally unchanged.

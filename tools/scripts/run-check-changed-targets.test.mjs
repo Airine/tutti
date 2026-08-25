@@ -21,6 +21,10 @@ describe("resolveGoModuleRoot", () => {
       resolveGoModuleRoot("apps/cli/internal/app/foo.go"),
       "apps/cli"
     );
+    assert.equal(
+      resolveGoModuleRoot("packages/execution/backend/process.go"),
+      "packages/execution/backend"
+    );
   });
 });
 
@@ -260,5 +264,6 @@ describe("buildGoLintLane", () => {
 
     assert.doesNotMatch(lane.command[2], /generate:builtin-apps/);
     assert.match(lane.command[2], /golangci-lint run/);
+    assert.match(lane.command[2], /--allow-parallel-runners/);
   });
 });

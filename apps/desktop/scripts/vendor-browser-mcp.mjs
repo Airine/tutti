@@ -7,15 +7,27 @@
 //
 // Keep BROWSER_MCP_VERSION in sync with browserMCPPinnedVersion in
 // services/tuttid/service/agentsidecar/browseruse.go.
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  copyValidatedVendoredRuntimeLock,
+  installLockedVendoredRuntime
+} from "./install-locked-vendored-runtime.mjs";
 
 const BROWSER_MCP_VERSION = "1.2.0";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const desktopDir = join(__dirname, "..");
 const outDir = join(desktopDir, "build", "browser-mcp");
+const vendorLockPath = join(
+  __dirname,
+  "vendor-locks",
+  "browser-mcp",
+  "package-lock.json"
+);
+const runtimeDependencies = {
+  "chrome-devtools-mcp": BROWSER_MCP_VERSION
+};
 const entryRelPath = join(
   "node_modules",
   "chrome-devtools-mcp",
@@ -40,19 +52,23 @@ writeFileSync(
       name: "tutti-vendored-browser-mcp",
       private: true,
       version: "0.0.0",
-      dependencies: { "chrome-devtools-mcp": BROWSER_MCP_VERSION }
+      dependencies: runtimeDependencies
     },
     null,
     2
   ) + "\n"
 );
+copyValidatedVendoredRuntimeLock({
+  dependencies: runtimeDependencies,
+  destination: outDir,
+  label: "Browser MCP",
+  source: vendorLockPath
+});
 
-log(`installing chrome-devtools-mcp@${BROWSER_MCP_VERSION} into ${outDir}`);
-execFileSync(
-  "npm",
-  ["install", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts"],
-  { cwd: outDir, stdio: "inherit" }
+log(
+  `installing locked chrome-devtools-mcp@${BROWSER_MCP_VERSION} into ${outDir}`
 );
+installLockedVendoredRuntime({ cwd: outDir });
 
 const entry = join(outDir, entryRelPath);
 if (!existsSync(entry)) {

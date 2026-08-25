@@ -13,6 +13,9 @@ const (
 	ProviderOpenClaw   Provider = "openclaw"
 	ProviderOpenCode   Provider = "opencode"
 	ProviderHermes     Provider = "hermes"
+	ProviderPi         Provider = "pi"
+	ProviderPenguin    Provider = "penguin"
+	ProviderKimiCode   Provider = "kimi-code"
 )
 
 type EventType string
@@ -171,6 +174,12 @@ func NormalizeProvider(value string) (Provider, bool) {
 		return ProviderOpenCode, true
 	case string(ProviderHermes), "hermes-agent", "hermes_agent":
 		return ProviderHermes, true
+	case string(ProviderPi):
+		return ProviderPi, true
+	case string(ProviderPenguin):
+		return ProviderPenguin, true
+	case string(ProviderKimiCode), "kimi", "kimi_code":
+		return ProviderKimiCode, true
 	default:
 		return "", false
 	}

@@ -8,6 +8,7 @@ import {
   RotatingFileWriter,
   type RotatingFileWriterOptions
 } from "./rotatingFileWriter.ts";
+import type { DesktopRuntimeMode } from "../shared/contracts/runtime.ts";
 
 type DesktopLogLevel = "debug" | "info" | "warn" | "error";
 type DesktopLogOutput = "file" | "stdout" | "tee";
@@ -43,7 +44,17 @@ let currentRuntime: DesktopLogRuntime = createProcessRuntime({
   level: resolveDesktopDefaultsFromEnv().logging.defaultLevel
 });
 
-export async function setupDesktopLogger(): Promise<DesktopLogger> {
+export async function setupDesktopLogger(
+  options: { runtimeMode?: DesktopRuntimeMode } = {}
+): Promise<DesktopLogger> {
+  await currentRuntime.close();
+  if (options.runtimeMode === "remote") {
+    // Assignment content and Gateway-controlled error text must not enter the
+    // Local rotating log (or stdout, which an enterprise launcher may capture
+    // durably). Private enterprise telemetry is a separate, audited sink.
+    currentRuntime = createDiscardingRuntime();
+    return currentRuntime.logger;
+  }
   const output = resolveDesktopLogOutput();
   const level = resolveDesktopLogLevel();
   const logPath = resolveDesktopLogPath();
@@ -124,6 +135,23 @@ function createProcessRuntime(options: {
     filePath: "",
     onClose: () => Promise.resolve()
   });
+}
+
+function createDiscardingRuntime(): DesktopLogRuntime {
+  const logger: DesktopLogger = {
+    debug() {},
+    info() {},
+    warn() {},
+    error() {},
+    close: () => Promise.resolve()
+  };
+  return {
+    close: () => Promise.resolve(),
+    filePath: "",
+    flush: () => Promise.resolve(),
+    logger,
+    sessionID: desktopLogSessionID
+  };
 }
 
 function createWriterRuntime(options: {

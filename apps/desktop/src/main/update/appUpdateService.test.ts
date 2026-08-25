@@ -134,6 +134,27 @@ test("createAppUpdateService recognizes prefixed GitHub rc release tags", async 
   }
 });
 
+test("createAppUpdateService marks a rejected check as error without an updater error event", async () => {
+  const driver = createFakeDriver({
+    async checkForUpdates() {
+      throw new Error("private driver detail");
+    }
+  });
+  const service = createAppUpdateService(driver, { supportsUpdates: true });
+
+  try {
+    await service.configure({ channel: "stable", policy: "auto" });
+    await assert.rejects(service.checkForUpdates(), /private driver detail/u);
+    assert.equal(service.getState().status, "error");
+    assert.equal(
+      service.getState().message,
+      "Application update check failed."
+    );
+  } finally {
+    service.dispose();
+  }
+});
+
 test("createAppUpdateService skips downloading state when cached update is already downloaded", async () => {
   const listeners: {
     available?: (info: UpdateInfo) => void;

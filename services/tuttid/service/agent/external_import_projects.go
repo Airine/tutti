@@ -15,7 +15,10 @@ import (
 // anything. The register-only import path uses it to avoid surfacing empty
 // projects. Returned paths are canonical (see canonicalExistingDir), matching
 // ImportExternalSessions.ProjectPaths so callers can register them directly.
-func (*Service) ExternalImportValidProjectPaths(ctx context.Context, input ExternalImportInput) ([]string, error) {
+func (s *Service) ExternalImportValidProjectPaths(ctx context.Context, input ExternalImportInput) ([]string, error) {
+	if err := s.validateExternalImport(); err != nil {
+		return nil, err
+	}
 	selections := normalizeExternalImportSelections(input.Projects)
 	if len(selections) == 0 {
 		return nil, nil

@@ -2,7 +2,35 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { TuttidClient } from "@tutti-os/client-tuttid-ts";
 import type { DesktopHostFilesApi } from "@preload/types";
-import { createDesktopIssueManagerFileAdapter } from "./desktopIssueManagerFileAdapter.ts";
+import { createDesktopIssueManagerFileAdapter as createDesktopIssueManagerFileAdapterBase } from "./desktopIssueManagerFileAdapter.ts";
+
+type CreateIssueManagerFileAdapterInput = Parameters<
+  typeof createDesktopIssueManagerFileAdapterBase
+>[0];
+
+function createDesktopIssueManagerFileAdapter(
+  input: Omit<
+    CreateIssueManagerFileAdapterInput,
+    "runtimeApi" | "runtimeMode"
+  > & {
+    runtimeApi?: CreateIssueManagerFileAdapterInput["runtimeApi"];
+    runtimeMode?: CreateIssueManagerFileAdapterInput["runtimeMode"];
+  }
+) {
+  return createDesktopIssueManagerFileAdapterBase({
+    ...input,
+    runtimeApi: input.runtimeApi ?? localRuntimeApi,
+    runtimeMode: input.runtimeMode ?? "local"
+  });
+}
+
+const localRuntimeApi: CreateIssueManagerFileAdapterInput["runtimeApi"] = {
+  getBackendConfig: async () => ({
+    accessToken: "test-token",
+    baseUrl: "http://127.0.0.1:4000",
+    mode: "local"
+  })
+};
 
 test("desktop issue-manager file adapter normalizes directory listings and search results", async () => {
   const openCalls: Array<[string, string]> = [];
@@ -290,6 +318,42 @@ test("desktop issue-manager file adapter uses directory picker and rejects type 
       }),
     /issue_manager\.upload_type_conflict/
   );
+});
+
+test("desktop issue-manager file adapter disables host-path uploads remotely", async () => {
+  const adapter = createDesktopIssueManagerFileAdapter({
+    hostFilesApi: {
+      async selectUploadFiles() {
+        throw new Error("remote mode must not open a host file picker");
+      }
+    } as unknown as DesktopHostFilesApi,
+    runtimeApi: {
+      getBackendConfig: async () => ({
+        apiBaseUrl: "https://gateway.example.test/api/",
+        assignmentId: "assignment-1",
+        capabilities: ["files"],
+        minimumClientVersion: "1.0.0",
+        mode: "remote",
+        previewBaseUrl: "https://preview.example.test/",
+        schemaVersion: 1,
+        watermarkText: "Intern - assignment-1",
+        wsTicketUrl: "https://gateway.example.test/ws-tickets"
+      })
+    },
+    runtimeMode: "remote",
+    tuttidClient: {} as TuttidClient,
+    workspaceId: "assignment-1"
+  });
+
+  assert.deepEqual(
+    await adapter.requestUpload?.({
+      mode: "files",
+      targetDirectoryPath: "/workspace",
+      workspaceId: "assignment-1"
+    }),
+    []
+  );
+  assert.equal(adapter.openReference, undefined);
 });
 
 test("desktop issue-manager file adapter reads image and text previews", async () => {

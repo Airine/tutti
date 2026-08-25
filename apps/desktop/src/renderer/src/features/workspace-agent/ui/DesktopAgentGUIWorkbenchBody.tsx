@@ -48,6 +48,7 @@ import { useDesktopPreferencesService } from "@renderer/features/desktop-prefere
 import { Toast } from "@renderer/lib/toast";
 import { isDesktopAgentProvider } from "@shared/preferences";
 import type { DesktopComputerUseApi, DesktopRuntimeApi } from "@preload/types";
+import type { DesktopRuntimeMode } from "@shared/contracts/runtime";
 import {
   desktopComputerUseStatusesEqual,
   type DesktopComputerUseStatus
@@ -130,6 +131,7 @@ interface DesktopAgentGUIWorkbenchBodyProps {
     AgentGUIProps["contextMentionProviders"]
   >;
   runtimeApi?: Pick<DesktopRuntimeApi, "logTerminalDiagnostic">;
+  runtimeMode: DesktopRuntimeMode;
   trackAgentProviderChatReady?: (input: { provider: string }) => Promise<void>;
   trackWorkspaceFileReferences?: AgentGUIProps["onWorkspaceFileReferencesAdded"];
   workspaceFileReferenceAdapter: NonNullable<
@@ -213,6 +215,7 @@ function areDesktopAgentGUIWorkbenchBodyPropsEqual(
     previous.comingSoonAgentProviders === next.comingSoonAgentProviders &&
     previous.defaultProviderTargetId === next.defaultProviderTargetId &&
     previous.contextMentionProviders === next.contextMentionProviders &&
+    previous.runtimeMode === next.runtimeMode &&
     previous.runtimeApi === next.runtimeApi &&
     previous.trackAgentProviderChatReady === next.trackAgentProviderChatReady &&
     previous.trackWorkspaceFileReferences ===
@@ -281,6 +284,7 @@ function DesktopAgentGUIWorkbenchBodyImpl({
   defaultProviderTargetId = null,
   contextMentionProviders,
   runtimeApi,
+  runtimeMode,
   trackAgentProviderChatReady,
   trackWorkspaceFileReferences,
   workspaceFileReferenceAdapter,
@@ -501,8 +505,11 @@ function DesktopAgentGUIWorkbenchBodyImpl({
       if (!isDesktopManagedAgentProvider(loginProvider)) {
         return;
       }
-      if (loginProvider === "tutti-agent") {
+      if (loginProvider === "tutti-agent" && runtimeMode === "local") {
         void accountService.startLogin();
+        return;
+      }
+      if (loginProvider === "tutti-agent") {
         return;
       }
       void agentProviderStatusService?.runAction(loginProvider, "login", {
@@ -510,7 +517,13 @@ function DesktopAgentGUIWorkbenchBodyImpl({
         workspaceId
       });
     },
-    [accountService, agentProviderStatusService, context.host, workspaceId]
+    [
+      accountService,
+      agentProviderStatusService,
+      context.host,
+      runtimeMode,
+      workspaceId
+    ]
   );
   const accountUserId = accountState.user?.user_id ?? null;
   useEffect(() => {
@@ -524,11 +537,19 @@ function DesktopAgentGUIWorkbenchBodyImpl({
     const signedInUserChanged =
       previousUserId !== accountUserId &&
       (previousUserId !== null || accountUserId !== null);
-    if (!loginCompletedChanged && !signedInUserChanged) {
+    if (
+      runtimeMode !== "local" ||
+      (!loginCompletedChanged && !signedInUserChanged)
+    ) {
       return;
     }
     void agentProviderStatusService?.refresh(["tutti-agent"]);
-  }, [accountState.loginStatus, accountUserId, agentProviderStatusService]);
+  }, [
+    accountState.loginStatus,
+    accountUserId,
+    agentProviderStatusService,
+    runtimeMode
+  ]);
   const handleProviderReadinessGateAction = useCallback(
     (
       actionProvider: AgentGUIProvider,
@@ -541,8 +562,15 @@ function DesktopAgentGUIWorkbenchBodyImpl({
         void agentProviderStatusService?.refresh([actionProvider]);
         return;
       }
-      if (actionProvider === "tutti-agent" && action === "login") {
+      if (
+        runtimeMode === "local" &&
+        actionProvider === "tutti-agent" &&
+        action === "login"
+      ) {
         void accountService.startLogin();
+        return;
+      }
+      if (actionProvider === "tutti-agent" && action === "login") {
         return;
       }
       void agentProviderStatusService?.runAction(actionProvider, action, {
@@ -550,7 +578,13 @@ function DesktopAgentGUIWorkbenchBodyImpl({
         workspaceId
       });
     },
-    [accountService, agentProviderStatusService, context.host, workspaceId]
+    [
+      accountService,
+      agentProviderStatusService,
+      context.host,
+      runtimeMode,
+      workspaceId
+    ]
   );
   const providerReadinessGates = useMemo(
     () =>
@@ -1231,7 +1265,7 @@ function DesktopAgentGUIWorkbenchBodyImpl({
           previewMode ? undefined : handleAgentProbeRefreshRequest
         }
         onAgentProviderLogin={
-          !previewMode && agentProviderStatusService
+          !previewMode && runtimeMode === "local" && agentProviderStatusService
             ? handleAgentProviderLogin
             : undefined
         }

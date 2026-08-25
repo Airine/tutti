@@ -15,18 +15,35 @@ func (s *Service) ListGitBranches(ctx context.Context, workspaceID string, agent
 	if err != nil {
 		return GitBranches{}, err
 	}
-	return listGitBranches(ctx, session.Cwd)
+	backend, err := s.gitBackend()
+	if err != nil {
+		return GitBranches{}, err
+	}
+	return backend.ListBranches(ctx, GitExecutionScope{
+		WorkspaceID: workspaceID,
+		CWD:         session.Cwd,
+	})
 }
 
-// ListGitBranchesForPath lists local git branches for a workspace working
+// ListGitBranchesForPath lists git branches for a workspace working
 // directory before any agent session exists (e.g. the empty-hero composer's
-// selected project path). It mirrors the graceful degradation of the
-// session-scoped path: a non-git or missing directory yields an empty result.
-func (*Service) ListGitBranchesForPath(ctx context.Context, workspaceID string, workingDirectory string) (GitBranches, error) {
+// selected project path). Local execution mirrors the graceful degradation of
+// the session-scoped path: a non-git or missing directory yields an empty result.
+func (s *Service) ListGitBranchesForPath(ctx context.Context, workspaceID string, workingDirectory string) (GitBranches, error) {
 	workspaceID = strings.TrimSpace(workspaceID)
-	workingDirectory = strings.TrimSpace(workingDirectory)
-	if workspaceID == "" || workingDirectory == "" {
+	workingDirectory, err := normalizeGitExecutionCWD(workingDirectory)
+	if workspaceID == "" || err != nil {
 		return GitBranches{}, ErrInvalidArgument
 	}
-	return listGitBranches(ctx, workingDirectory)
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return GitBranches{}, err
+	}
+	backend, err := s.gitBackend()
+	if err != nil {
+		return GitBranches{}, err
+	}
+	return backend.ListBranches(ctx, GitExecutionScope{
+		WorkspaceID: workspaceID,
+		CWD:         workingDirectory,
+	})
 }

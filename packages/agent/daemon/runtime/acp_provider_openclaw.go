@@ -14,6 +14,14 @@ func NewOpenClawAdapter(transport ProcessTransport) *standardACPAdapter {
 }
 
 func NewOpenClawAdapterWithHostMetadata(transport ProcessTransport, host HostMetadata) *standardACPAdapter {
+	return newOpenClawAdapterWithHostMetadataAndCommandResolver(transport, host, nil)
+}
+
+func newOpenClawAdapterWithHostMetadataAndCommandResolver(
+	transport ProcessTransport,
+	host HostMetadata,
+	commandResolver ProviderCommandResolver,
+) *standardACPAdapter {
 	return &standardACPAdapter{
 		config: standardACPConfig{
 			provider:            ProviderOpenClaw,
@@ -29,6 +37,7 @@ func NewOpenClawAdapterWithHostMetadata(transport ProcessTransport, host HostMet
 			},
 			initializeParams: func() map[string]any { return defaultACPInitializeParams(host) },
 			env:              func(session Session) []string { return openclawACPEnv(session, host) },
+			commandResolver:  commandResolver,
 		},
 		transport: transport,
 		host:      host,

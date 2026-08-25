@@ -1,74 +1,126 @@
 import {
   desktopIpcChannels,
-  type DesktopTerminalStreamUrlRequest,
-  type DesktopBackendConfig,
+  type DesktopAgentEnvironmentIssueReport,
   type DesktopRendererDiagnosticPayload,
   type DesktopRuntimeLogLevel,
   type DesktopTerminalDiagnosticPayload
 } from "../../shared/contracts/ipc";
 import type { DesktopLogger } from "../logging";
-import {
-  resolveDesktopDaemonBaseUrl,
-  resolveDesktopBusinessEventStreamUrl,
-  resolveDesktopTerminalStreamUrl,
-  type DesktopDaemonEndpoint
-} from "../transport/paths";
-import { listDesktopWorkspaceAgentProbes } from "../agentProviderUsageProbe";
+import type { DesktopBackendRuntime } from "../desktopBackendRuntime.ts";
+import type {
+  AgentProviderProbeListInput,
+  AgentProviderProbeListResult
+} from "@tutti-os/agent-gui";
+import type { DesktopRemotePreviewUrlRequest } from "../../shared/contracts/ipc.ts";
 import { registerDesktopIpcHandler } from "./handle";
 
+export interface RuntimeIpcRegistrationOptions {
+  listLocalWorkspaceAgentProbes?: (
+    input: AgentProviderProbeListInput
+  ) => Promise<AgentProviderProbeListResult>;
+  openRemotePreviewWindow?: (
+    input: DesktopRemotePreviewUrlRequest & { previewUrl: string }
+  ) => Promise<void>;
+}
+
 export function registerRuntimeIpc(
-  endpoint: DesktopDaemonEndpoint,
-  logger: DesktopLogger
+  backendRuntime: DesktopBackendRuntime,
+  logger: DesktopLogger,
+  options: RuntimeIpcRegistrationOptions = {}
 ): void {
   registerDesktopIpcHandler(desktopIpcChannels.runtime.getBackendConfig, () =>
-    resolveBackendConfig(endpoint)
+    backendRuntime.getBackendConfig()
   );
   registerDesktopIpcHandler(
     desktopIpcChannels.runtime.getBusinessEventStreamUrl,
-    () => resolveBusinessEventStreamUrl(endpoint)
+    () => backendRuntime.getBusinessEventStreamUrl()
+  );
+  registerDesktopIpcHandler(
+    desktopIpcChannels.runtime.openRemotePreview,
+    async (_event, input) => {
+      if (backendRuntime.mode !== "remote") {
+        throw new Error("Remote preview is unavailable in Local runtime mode.");
+      }
+      if (!options.openRemotePreviewWindow) {
+        throw new Error("Remote preview window integration is unavailable.");
+      }
+      const previewUrl = await backendRuntime.resolvePreviewUrl(input);
+      await options.openRemotePreviewWindow({ ...input, previewUrl });
+    }
+  );
+  registerDesktopIpcHandler(
+    desktopIpcChannels.runtime.ensureRemoteMergeRequest,
+    (_event, input) => {
+      if (backendRuntime.mode !== "remote") {
+        throw new Error(
+          "Remote merge-request mutation is unavailable in Local runtime mode."
+        );
+      }
+      return backendRuntime.ensureMergeRequest(input);
+    }
+  );
+  registerDesktopIpcHandler(
+    desktopIpcChannels.runtime.getRemoteMergeRequestStatus,
+    (_event, input) => {
+      if (backendRuntime.mode !== "remote") {
+        throw new Error(
+          "Remote merge-request status is unavailable in Local runtime mode."
+        );
+      }
+      return backendRuntime.getMergeRequestStatus(input);
+    }
   );
   registerDesktopIpcHandler(
     desktopIpcChannels.runtime.listWorkspaceAgentProbes,
-    (_event, input) => listDesktopWorkspaceAgentProbes(input)
+    (_event, input) =>
+      backendRuntime.mode === "local"
+        ? (options.listLocalWorkspaceAgentProbes?.(input) ?? {
+            capturedAtUnixMs: Date.now(),
+            providers: [],
+            workspaceId: input.workspaceId
+          })
+        : {
+            capturedAtUnixMs: Date.now(),
+            providers: [],
+            workspaceId: input.workspaceId
+          }
   );
   registerDesktopIpcHandler(
     desktopIpcChannels.runtime.getTerminalStreamUrl,
-    (_event, input) => resolveTerminalStreamUrl(endpoint, input)
+    (_event, input) => backendRuntime.getTerminalStreamUrl(input)
+  );
+  registerDesktopIpcHandler(
+    desktopIpcChannels.runtime.reportAgentEnvironmentIssue,
+    (_event, input: DesktopAgentEnvironmentIssueReport) => {
+      if (backendRuntime.mode !== "remote") {
+        return;
+      }
+      if (typeof backendRuntime.reportAgentEnvironmentIssue !== "function") {
+        throw new Error(
+          "Remote agent environment diagnostics are unavailable."
+        );
+      }
+      return backendRuntime.reportAgentEnvironmentIssue(input);
+    }
   );
   registerDesktopIpcHandler(
     desktopIpcChannels.runtime.logTerminalDiagnostic,
     (_event, input) => {
+      if (backendRuntime.mode === "remote") {
+        return;
+      }
       logTerminalDiagnostic(logger, input);
     }
   );
   registerDesktopIpcHandler(
     desktopIpcChannels.runtime.logRendererDiagnostic,
     (_event, input) => {
+      if (backendRuntime.mode === "remote") {
+        return;
+      }
       logRendererDiagnostic(logger, input);
     }
   );
-}
-
-function resolveBackendConfig(
-  endpoint: DesktopDaemonEndpoint
-): DesktopBackendConfig {
-  return {
-    accessToken: endpoint.accessToken,
-    baseUrl: resolveDesktopDaemonBaseUrl(endpoint)
-  };
-}
-
-function resolveTerminalStreamUrl(
-  endpoint: DesktopDaemonEndpoint,
-  input: DesktopTerminalStreamUrlRequest
-): string {
-  return resolveDesktopTerminalStreamUrl(endpoint, input);
-}
-
-function resolveBusinessEventStreamUrl(
-  endpoint: DesktopDaemonEndpoint
-): string {
-  return resolveDesktopBusinessEventStreamUrl(endpoint);
 }
 
 function logTerminalDiagnostic(

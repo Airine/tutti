@@ -17,6 +17,9 @@ func (s *Service) Wait(ctx context.Context, input WaitInput) (WaitResult, error)
 	if workspaceID == "" || agentSessionID == "" {
 		return WaitResult{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return WaitResult{}, err
+	}
 	messageLimit := input.MessageLimit
 	if messageLimit < 0 && !input.SkipMessages {
 		return WaitResult{}, ErrInvalidArgument

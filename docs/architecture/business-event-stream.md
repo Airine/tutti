@@ -83,6 +83,13 @@ The shared package must not own:
 - daemon business orchestration
 - renderer feature state or UI behavior
 
+Catalog-agnostic client connection mechanics are a separate client concern.
+They live in `packages/clients/event-stream-core`, which receives the concrete
+protocol and URL resolver from its domain client. Event definitions and
+generated protocol metadata remain under `packages/events`; endpoint
+authorization, ticket issuance, and product policy remain outside the transport
+client.
+
 ## Event Definition Model
 
 Each event is defined by one file that combines protocol metadata with a
@@ -313,6 +320,18 @@ shared catalog:
 
 This keeps transport host-specific while making business event handling
 reusable.
+
+The desktop transport regression suite exercises the production
+`createDesktopTuttidEventStreamClient` wrapper over a real loopback WebSocket,
+not only fake sockets and fake timers. The server rejects the first two
+handshakes, so the client must use its default approximately 500 ms then 1 s
+backoff, resolve a distinct URL for every attempt, accept the third `ready`
+frame, and restore the existing typed subscription. The same connection then
+proves that an invalid post-ready event is logged through the desktop
+diagnostic seam without preventing the following valid event from being
+delivered. This is public client transport evidence only: it does not prove
+Gateway ticket issuance, WSS/public-certificate behavior, replica-wide replay
+state, revocation, or a production event source.
 
 ## Extension Model
 

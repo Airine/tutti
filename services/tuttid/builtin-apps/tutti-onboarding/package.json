@@ -8,7 +8,7 @@
     "dev": "vite dev --host 127.0.0.1 --port 3003",
     "package:builtin": "node scripts/package-builtin.mjs",
     "package:builtin:check": "node scripts/package-builtin.mjs --check",
-    "test": "vitest run && node scripts/check-assets.mjs",
+    "test": "vitest run && node --test scripts/package-builtin.node-test.mjs && node scripts/check-assets.mjs",
     "typecheck": "node scripts/check-assets.mjs"
   },
   "dependencies": {

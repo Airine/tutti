@@ -1,7 +1,11 @@
-import { join } from "node:path";
+import { resolvePackagedDesktopRendererIndexPath } from "../desktopRendererOutput.ts";
 
 export function resolvePackagedWorkspaceRendererIndexPath(
-  appPath: string
+  appPath: string,
+  enterpriseRemoteBuild?: boolean
 ): string {
-  return join(appPath, "out", "renderer", "index.html");
+  return resolvePackagedDesktopRendererIndexPath(
+    appPath,
+    enterpriseRemoteBuild
+  );
 }

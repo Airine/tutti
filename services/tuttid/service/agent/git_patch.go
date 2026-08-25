@@ -78,39 +78,69 @@ type gitPatchRepo struct {
 	DirectoryPrefix string
 }
 
-func (*Service) ApplyGitPatchForPath(ctx context.Context, workspaceID string, input ApplyGitPatchInput) (ApplyGitPatchResult, error) {
+func (s *Service) ApplyGitPatchForPath(ctx context.Context, workspaceID string, input ApplyGitPatchInput) (ApplyGitPatchResult, error) {
 	workspaceID = strings.TrimSpace(workspaceID)
-	input.Cwd = strings.TrimSpace(input.Cwd)
-	if workspaceID == "" || input.Cwd == "" || strings.TrimSpace(input.Diff) == "" {
+	var err error
+	input.Cwd, err = normalizeGitExecutionCWD(input.Cwd)
+	if workspaceID == "" || err != nil {
 		return emptyApplyGitPatchResult(ApplyGitPatchStatusError), ErrInvalidArgument
 	}
-	return applyGitPatchWithOptions(ctx, input, applyGitPatchOptions{})
+	executionInput, err := normalizeGitPatchExecutionInput(GitPatchExecutionInput{
+		Diff:        input.Diff,
+		Revert:      input.Revert,
+		Atomic:      input.Atomic,
+		Target:      input.Target,
+		AllowBinary: input.AllowBinary,
+	})
+	if err != nil {
+		return emptyApplyGitPatchResult(ApplyGitPatchStatusError), err
+	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return emptyApplyGitPatchResult(ApplyGitPatchStatusError), err
+	}
+	backend, err := s.gitBackend()
+	if err != nil {
+		return emptyApplyGitPatchResult(ApplyGitPatchStatusError), err
+	}
+	return backend.ApplyPatch(ctx, GitExecutionScope{
+		WorkspaceID: workspaceID,
+		CWD:         input.Cwd,
+	}, executionInput)
 }
 
-func (*Service) ResolveGitPatchSupportForPath(ctx context.Context, workspaceID string, cwd string) (GitPatchSupport, error) {
+func (s *Service) ResolveGitPatchSupportForPath(ctx context.Context, workspaceID string, cwd string) (GitPatchSupport, error) {
 	workspaceID = strings.TrimSpace(workspaceID)
-	cwd = strings.TrimSpace(cwd)
-	if workspaceID == "" || cwd == "" {
+	cwd, err := normalizeGitExecutionCWD(cwd)
+	if workspaceID == "" || err != nil {
 		return GitPatchSupport{}, ErrInvalidArgument
 	}
-	repo, ok := resolveGitPatchRepo(ctx, cwd)
-	if !ok {
-		return GitPatchSupport{
-			Supported: false,
-			ErrorCode: ApplyGitPatchErrorNotGitRepo,
-		}, nil
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return GitPatchSupport{}, err
 	}
-	return GitPatchSupport{
-		Supported: true,
-		Root:      repo.Root,
-	}, nil
+	backend, err := s.gitBackend()
+	if err != nil {
+		return GitPatchSupport{}, err
+	}
+	return backend.ResolvePatchSupport(ctx, GitExecutionScope{
+		WorkspaceID: workspaceID,
+		CWD:         cwd,
+	})
 }
 
 func applyGitPatchWithOptions(ctx context.Context, input ApplyGitPatchInput, options applyGitPatchOptions) (ApplyGitPatchResult, error) {
 	input.Cwd = strings.TrimSpace(input.Cwd)
-	if input.Target == "" {
-		input.Target = ApplyGitPatchTargetUnstaged
+	normalized, err := normalizeGitPatchExecutionInput(GitPatchExecutionInput{
+		Diff:        input.Diff,
+		Revert:      input.Revert,
+		Atomic:      input.Atomic,
+		Target:      input.Target,
+		AllowBinary: input.AllowBinary,
+	})
+	if err != nil {
+		return emptyApplyGitPatchResult(ApplyGitPatchStatusError), err
 	}
+	input.Diff = normalized.Diff
+	input.Target = normalized.Target
 	repo, ok := resolveGitPatchRepo(ctx, input.Cwd)
 	if !ok {
 		result := emptyApplyGitPatchResult(ApplyGitPatchStatusError)

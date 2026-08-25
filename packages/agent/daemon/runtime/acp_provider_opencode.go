@@ -14,6 +14,14 @@ func NewOpenCodeAdapter(transport ProcessTransport) *standardACPAdapter {
 }
 
 func NewOpenCodeAdapterWithHostMetadata(transport ProcessTransport, host HostMetadata) *standardACPAdapter {
+	return newOpenCodeAdapterWithHostMetadataAndCommandResolver(transport, host, nil)
+}
+
+func newOpenCodeAdapterWithHostMetadataAndCommandResolver(
+	transport ProcessTransport,
+	host HostMetadata,
+	commandResolver ProviderCommandResolver,
+) *standardACPAdapter {
 	return &standardACPAdapter{
 		config: standardACPConfig{
 			provider:            ProviderOpenCode,
@@ -25,6 +33,7 @@ func NewOpenCodeAdapterWithHostMetadata(transport ProcessTransport, host HostMet
 			permissionModeID:    opencodeACPModeID,
 			initializeParams:    func() map[string]any { return defaultACPInitializeParams(host) },
 			env:                 func(session Session) []string { return opencodeACPEnv(session, host) },
+			commandResolver:     commandResolver,
 		},
 		transport: transport,
 		host:      host,

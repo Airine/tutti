@@ -6,6 +6,7 @@ import type {
 } from "../reporterService.interface";
 
 export interface ReporterServiceDependencies {
+  enabled?: boolean;
   tuttidClient: Pick<TuttidClient, "trackEvents">;
   now?: () => number;
 }
@@ -15,10 +16,12 @@ export class ReporterService implements IReporterService {
 
   private readonly tuttidClient: Pick<TuttidClient, "trackEvents">;
   private readonly now: () => number;
+  private readonly enabled: boolean;
 
   constructor(dependencies: ReporterServiceDependencies) {
     this.tuttidClient = dependencies.tuttidClient;
     this.now = dependencies.now ?? Date.now;
+    this.enabled = dependencies.enabled !== false;
   }
 
   async track(name: string, params?: ReporterEventParams): Promise<void> {
@@ -26,7 +29,7 @@ export class ReporterService implements IReporterService {
   }
 
   async trackEvents(events: ReporterEventInput[]): Promise<void> {
-    if (events.length === 0) {
+    if (!this.enabled || events.length === 0) {
       return;
     }
 

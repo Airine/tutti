@@ -1,17 +1,9 @@
-import {
-  getTuttidProtocolErrorCode,
-  normalizeTuttidError,
-  type TuttidClient
-} from "@tutti-os/client-tuttid-ts";
+import type { TuttidClient } from "@tutti-os/client-tuttid-ts";
 import type {
   TerminalCloseGuardResult,
-  TerminalCloseGuardService,
   TerminalDataEvent,
-  TerminalDropInputResolver,
   TerminalExitEvent,
   TerminalLaunchInput,
-  TerminalLaunchService,
-  TerminalLinkHandler,
   TerminalMetadataEvent,
   TerminalNodeExternalState,
   TerminalSessionDescriptor,
@@ -24,44 +16,32 @@ import type {
   TerminalTransportSnapshotInput,
   TerminalTransportWriteInput
 } from "@tutti-os/workspace-terminal/contracts";
-import type {
-  DesktopHostFilesApi,
-  DesktopPlatformApi,
-  DesktopRuntimeApi
-} from "@preload/types";
 import { logDesktopTerminalEvent } from "../desktopTerminalLogging.ts";
+import type {
+  CreateDesktopWorkspaceTerminalAdapterInput,
+  DesktopWorkspaceTerminalAdapter
+} from "./desktopWorkspaceTerminalAdapterContracts.ts";
+import {
+  decodeTerminalBytesBase64,
+  parseTerminalWebSocketFrame
+} from "./desktopWorkspaceTerminalFrames.ts";
+import {
+  closeTerminalSocket,
+  createDesktopWorkspaceTerminalSocketLifecycle,
+  encodeTerminalBinaryWebSocketPayload,
+  terminalAdapterErrorMessage,
+  waitForTerminalWebSocketOpen
+} from "./desktopWorkspaceTerminalSocketLifecycle.ts";
+import {
+  isMissingTerminalError,
+  shellQuoteTerminalDropPath,
+  toTerminalSessionDescriptor
+} from "./desktopWorkspaceTerminalValues.ts";
 
-export interface DesktopWorkspaceTerminalAdapter {
-  closeGuard: TerminalCloseGuardService;
-  dropInput: TerminalDropInputResolver;
-  externalStateSource: {
-    get(sessionId: string | null): TerminalNodeExternalState | null;
-    subscribe(listener: () => void): () => void;
-  };
-  launchService: TerminalLaunchService;
-  linkHandler: TerminalLinkHandler;
-  transport: TerminalTransport;
-}
-
-interface ManagedTerminalSocket {
-  clientId: string | null;
-  socket: WebSocket;
-}
-
-export interface CreateDesktopWorkspaceTerminalAdapterInput {
-  hostFilesApi: DesktopHostFilesApi;
-  tuttidClient: TuttidClient;
-  openBrowserUrl?: (request: {
-    reuseIfOpen?: boolean;
-    source?: "terminal";
-    url: string;
-    workspaceId: string;
-  }) => Promise<boolean> | boolean;
-  platformApi: Pick<DesktopPlatformApi, "resolveDroppedPaths">;
-  runtimeApi: DesktopRuntimeApi;
-  terminalTitle: string;
-  workspaceId: string;
-}
+export type {
+  CreateDesktopWorkspaceTerminalAdapterInput,
+  DesktopWorkspaceTerminalAdapter
+} from "./desktopWorkspaceTerminalAdapterContracts.ts";
 
 type Listener<TEvent> = (event: TEvent) => void;
 
@@ -80,16 +60,22 @@ export function createDesktopWorkspaceTerminalAdapter({
   const exitListeners = new Set<Listener<TerminalExitEvent>>();
   const metadataListeners = new Set<Listener<TerminalMetadataEvent>>();
   const transportStateListeners = new Set<Listener<TerminalStateEvent>>();
-  const sockets = new Map<string, ManagedTerminalSocket>();
   const missingSessionIds = new Set<string>();
+  const socketLifecycle = createDesktopWorkspaceTerminalSocketLifecycle();
 
   const notifyStateChanged = () => {
+    if (socketLifecycle.disposed) {
+      return;
+    }
     for (const listener of stateListeners) {
       listener();
     }
   };
 
   const rememberSession = (session: TerminalSessionDescriptor) => {
+    if (socketLifecycle.disposed) {
+      return;
+    }
     missingSessionIds.delete(session.sessionId);
     sessionState.set(session.sessionId, {
       createdAt: null,
@@ -111,6 +97,9 @@ export function createDesktopWorkspaceTerminalAdapter({
     sessionId: string,
     patch: Partial<TerminalNodeExternalState>
   ) => {
+    if (socketLifecycle.disposed) {
+      return;
+    }
     const current = sessionState.get(sessionId) ?? {
       createdAt: null,
       cwd: null,
@@ -133,9 +122,12 @@ export function createDesktopWorkspaceTerminalAdapter({
   };
 
   const markSessionMissing = (sessionId: string) => {
+    if (socketLifecycle.disposed) {
+      return;
+    }
     missingSessionIds.add(sessionId);
-    sockets.get(sessionId)?.socket.close();
-    sockets.delete(sessionId);
+    socketLifecycle.invalidateAttach(sessionId);
+    socketLifecycle.closeManagedSocket(sessionId);
     updateSessionState(sessionId, {
       endedAt: new Date().toISOString(),
       lastError: null,
@@ -145,6 +137,10 @@ export function createDesktopWorkspaceTerminalAdapter({
 
   const transport: TerminalTransport = {
     async attach(input: TerminalTransportAttachInput) {
+      const attempt = socketLifecycle.beginAttach(
+        input.sessionId,
+        input.clientId ?? null
+      );
       logDesktopTerminalEvent({
         details: {
           afterSeq: input.afterSeq ?? null,
@@ -156,33 +152,40 @@ export function createDesktopWorkspaceTerminalAdapter({
         sessionId: input.sessionId,
         workspaceId
       });
-      sockets.get(input.sessionId)?.socket.close();
 
+      let restoredSession: Awaited<
+        ReturnType<TuttidClient["getWorkspaceTerminal"]>
+      > | null = null;
       try {
-        const session = await tuttidClient.getWorkspaceTerminal(
+        restoredSession = await tuttidClient.getWorkspaceTerminal(
           workspaceId,
           input.sessionId
         );
-        rememberSession(toTerminalSessionDescriptor(session));
       } catch {
         // Let the WebSocket attach path surface the authoritative attach error.
       }
+      socketLifecycle.assertAttachCurrent(attempt);
+      if (restoredSession) {
+        rememberSession(toTerminalSessionDescriptor(restoredSession));
+      }
 
-      const socket = new WebSocket(
-        await runtimeApi.getTerminalStreamUrl({
-          afterSeq: input.afterSeq,
-          sessionId: input.sessionId,
-          workspaceId
-        })
-      );
-      const managedSocket: ManagedTerminalSocket = {
+      const streamUrl = await runtimeApi.getTerminalStreamUrl({
+        afterSeq: input.afterSeq,
+        sessionId: input.sessionId,
+        workspaceId
+      });
+      socketLifecycle.assertAttachCurrent(attempt);
+
+      const socket = new WebSocket(streamUrl);
+      let lastOutputSeq = input.afterSeq ?? 0;
+      const managedSocket = {
         clientId: input.clientId ?? null,
         socket
       };
-      sockets.set(input.sessionId, managedSocket);
+      socketLifecycle.set(input.sessionId, managedSocket, attempt);
 
       socket.addEventListener("message", (event) => {
-        if (sockets.get(input.sessionId)?.socket !== socket) {
+        if (!socketLifecycle.isCurrent(input.sessionId, socket)) {
           return;
         }
         const frame = parseTerminalWebSocketFrame(event.data);
@@ -190,15 +193,38 @@ export function createDesktopWorkspaceTerminalAdapter({
           return;
         }
         switch (frame.type) {
-          case "output":
+          case "output": {
+            const decodedBytes = decodeTerminalBytesBase64(frame);
+            if (decodedBytes === null) {
+              failClosedTerminalStream({
+                sessionId: frame.sessionId,
+                socket
+              });
+              break;
+            }
+            if (frame.seq !== undefined) {
+              if (!Number.isSafeInteger(frame.seq) || frame.seq <= 0) {
+                failClosedTerminalStream({
+                  sessionId: frame.sessionId,
+                  socket
+                });
+                break;
+              }
+              if (frame.seq <= lastOutputSeq) {
+                break;
+              }
+              lastOutputSeq = frame.seq;
+            }
             dataListeners.forEach((listener) =>
               listener({
+                ...(decodedBytes.bytes ? { bytes: decodedBytes.bytes } : {}),
                 data: frame.data ?? "",
                 seq: frame.seq,
                 sessionId: frame.sessionId
               })
             );
             break;
+          }
           case "state":
             logDesktopTerminalEvent({
               details: {
@@ -336,8 +362,41 @@ export function createDesktopWorkspaceTerminalAdapter({
         }
       });
 
+      const failClosedTerminalStream = (failure: {
+        sessionId: string;
+        socket: WebSocket;
+      }) => {
+        logDesktopTerminalEvent({
+          details: {
+            error: "invalid-terminal-byte-payload"
+          },
+          event: "transport.frame.error",
+          level: "error",
+          runtimeApi,
+          sessionId: failure.sessionId,
+          workspaceId
+        });
+        updateSessionState(failure.sessionId, {
+          lastError: null,
+          status: "failed"
+        });
+        transportStateListeners.forEach((listener) =>
+          listener({
+            error: null,
+            gapEndSeq: null,
+            gapStartSeq: null,
+            sessionId: failure.sessionId,
+            status: "failed"
+          })
+        );
+        socketLifecycle.closeManagedSocket(failure.sessionId, failure.socket);
+      };
+
       socket.addEventListener("close", (event) => {
-        const isCurrentSocket = sockets.get(input.sessionId)?.socket === socket;
+        const isCurrentSocket = socketLifecycle.deleteIfCurrent(
+          input.sessionId,
+          socket
+        );
         logDesktopTerminalEvent({
           details: {
             code: event.code,
@@ -351,7 +410,6 @@ export function createDesktopWorkspaceTerminalAdapter({
           workspaceId
         });
         if (isCurrentSocket) {
-          sockets.delete(input.sessionId);
           const currentStatus =
             sessionState.get(input.sessionId)?.status ?? "running";
           if (currentStatus !== "exited" && currentStatus !== "failed") {
@@ -372,7 +430,11 @@ export function createDesktopWorkspaceTerminalAdapter({
       });
 
       try {
-        await waitForWebSocketOpen(socket);
+        await waitForTerminalWebSocketOpen(socket);
+        socketLifecycle.assertAttachCurrent(attempt);
+        if (!socketLifecycle.isCurrent(input.sessionId, socket)) {
+          throw new Error("Terminal attach was superseded.");
+        }
         logDesktopTerminalEvent({
           event: "transport.attach.open",
           level: "info",
@@ -383,7 +445,7 @@ export function createDesktopWorkspaceTerminalAdapter({
       } catch (error) {
         logDesktopTerminalEvent({
           details: {
-            error: errorMessage(error)
+            error: terminalAdapterErrorMessage(error)
           },
           event: "transport.attach.error",
           level: "error",
@@ -391,48 +453,58 @@ export function createDesktopWorkspaceTerminalAdapter({
           sessionId: input.sessionId,
           workspaceId
         });
+        socketLifecycle.closeManagedSocket(input.sessionId, socket);
         throw error;
       }
     },
     detach(input: TerminalTransportDetachInput) {
-      const managedSocket = sockets.get(input.sessionId);
+      const managedSocket = socketLifecycle.takeForDetach(
+        input.sessionId,
+        input.clientId
+      );
       if (!managedSocket) {
         return Promise.resolve();
       }
-      if (
-        input.clientId !== undefined &&
-        managedSocket.clientId !== input.clientId
-      ) {
-        return Promise.resolve();
-      }
-      sockets.delete(input.sessionId);
       if (managedSocket.socket.readyState === WebSocket.OPEN) {
         managedSocket.socket.send(JSON.stringify({ type: "detach" }));
       }
-      managedSocket.socket.close();
+      closeTerminalSocket(managedSocket.socket);
       return Promise.resolve();
     },
     onData(listener) {
+      if (socketLifecycle.disposed) {
+        return () => undefined;
+      }
       dataListeners.add(listener);
       return () => dataListeners.delete(listener);
     },
     onExit(listener) {
+      if (socketLifecycle.disposed) {
+        return () => undefined;
+      }
       exitListeners.add(listener);
       return () => exitListeners.delete(listener);
     },
     onMetadata(listener) {
+      if (socketLifecycle.disposed) {
+        return () => undefined;
+      }
       metadataListeners.add(listener);
       return () => metadataListeners.delete(listener);
     },
     onState(listener) {
+      if (socketLifecycle.disposed) {
+        return () => undefined;
+      }
       transportStateListeners.add(listener);
       return () => transportStateListeners.delete(listener);
     },
     async resize(input: TerminalTransportResizeInput) {
+      socketLifecycle.assertActive();
       if (missingSessionIds.has(input.sessionId)) {
         return;
       }
-      const managedSocket = sockets.get(input.sessionId);
+      const managedSocket = socketLifecycle.get(input.sessionId);
       if (managedSocket?.socket.readyState === WebSocket.OPEN) {
         managedSocket.socket.send(
           JSON.stringify({
@@ -443,6 +515,7 @@ export function createDesktopWorkspaceTerminalAdapter({
         );
         return;
       }
+      const generation = socketLifecycle.generation;
       try {
         await tuttidClient.resizeWorkspaceTerminal(
           workspaceId,
@@ -452,7 +525,9 @@ export function createDesktopWorkspaceTerminalAdapter({
             rows: input.rows
           }
         );
+        socketLifecycle.assertGeneration(generation);
       } catch (error) {
+        socketLifecycle.assertGeneration(generation);
         if (isMissingTerminalError(error)) {
           markSessionMissing(input.sessionId);
           return;
@@ -463,6 +538,8 @@ export function createDesktopWorkspaceTerminalAdapter({
     async snapshot(
       input: TerminalTransportSnapshotInput
     ): Promise<TerminalSnapshot> {
+      socketLifecycle.assertActive();
+      const generation = socketLifecycle.generation;
       logDesktopTerminalEvent({
         event: "transport.snapshot.start",
         level: "info",
@@ -475,9 +552,14 @@ export function createDesktopWorkspaceTerminalAdapter({
           workspaceId,
           input.sessionId
         );
+        socketLifecycle.assertGeneration(generation);
+        const decodedBytes = decodeTerminalBytesBase64(snapshot);
+        if (decodedBytes === null) {
+          throw new Error("Terminal snapshot byte payload is invalid.");
+        }
         logDesktopTerminalEvent({
           details: {
-            dataBytes: snapshot.data.length,
+            dataBytes: decodedBytes.bytes?.byteLength ?? snapshot.data.length,
             fromSeq: snapshot.fromSeq ?? null,
             toSeq: snapshot.toSeq ?? null,
             truncated: snapshot.truncated ?? false
@@ -488,11 +570,15 @@ export function createDesktopWorkspaceTerminalAdapter({
           sessionId: input.sessionId,
           workspaceId
         });
-        return snapshot;
+        return {
+          ...snapshot,
+          ...(decodedBytes.bytes ? { bytes: decodedBytes.bytes } : {})
+        };
       } catch (error) {
+        socketLifecycle.assertGeneration(generation);
         logDesktopTerminalEvent({
           details: {
-            error: errorMessage(error)
+            error: terminalAdapterErrorMessage(error)
           },
           event: "transport.snapshot.error",
           level: "error",
@@ -501,14 +587,15 @@ export function createDesktopWorkspaceTerminalAdapter({
           workspaceId
         });
         updateSessionState(input.sessionId, {
-          lastError: errorMessage(error),
+          lastError: terminalAdapterErrorMessage(error),
           status: "failed"
         });
         throw error;
       }
     },
-    write(input: TerminalTransportWriteInput) {
-      const managedSocket = sockets.get(input.sessionId);
+    async write(input: TerminalTransportWriteInput) {
+      socketLifecycle.assertActive();
+      const managedSocket = socketLifecycle.get(input.sessionId);
       if (
         !managedSocket ||
         managedSocket.socket.readyState !== WebSocket.OPEN
@@ -519,19 +606,33 @@ export function createDesktopWorkspaceTerminalAdapter({
         JSON.stringify({
           data:
             input.encoding === "binary"
-              ? encodeBinaryWebSocketPayload(input.data)
+              ? encodeTerminalBinaryWebSocketPayload(input.data)
               : input.data,
           encoding: input.encoding,
           type: "input"
         })
       );
-      return Promise.resolve();
     }
+  };
+
+  const dispose = () => {
+    if (socketLifecycle.disposed) {
+      return;
+    }
+    socketLifecycle.dispose();
+    sessionState.clear();
+    missingSessionIds.clear();
+    stateListeners.clear();
+    dataListeners.clear();
+    exitListeners.clear();
+    metadataListeners.clear();
+    transportStateListeners.clear();
   };
 
   return {
     closeGuard: {
       async check(input) {
+        socketLifecycle.assertActive();
         if (missingSessionIds.has(input.sessionId)) {
           return {
             leaderCommand: null,
@@ -540,11 +641,13 @@ export function createDesktopWorkspaceTerminalAdapter({
             status: "failed"
           } satisfies TerminalCloseGuardResult;
         }
+        const generation = socketLifecycle.generation;
         try {
           const guard = await tuttidClient.checkWorkspaceTerminalCloseGuard(
             workspaceId,
             input.sessionId
           );
+          socketLifecycle.assertGeneration(generation);
           return {
             leaderCommand: guard.leaderCommand,
             reason: guard.reason,
@@ -552,6 +655,7 @@ export function createDesktopWorkspaceTerminalAdapter({
             status: guard.status
           } satisfies TerminalCloseGuardResult;
         } catch (error) {
+          socketLifecycle.assertGeneration(generation);
           if (isMissingTerminalError(error)) {
             markSessionMissing(input.sessionId);
             return {
@@ -565,12 +669,13 @@ export function createDesktopWorkspaceTerminalAdapter({
         }
       }
     },
+    dispose,
     dropInput(input) {
       const paths = platformApi.resolveDroppedPaths(
         Array.from(input.dataTransfer.files)
       );
       if (paths.length > 0) {
-        return `${paths.map(shellQuote).join(" ")} `;
+        return `${paths.map(shellQuoteTerminalDropPath).join(" ")} `;
       }
       const text = input.dataTransfer.getData("text/plain").trim();
       return text ? `${text} ` : null;
@@ -580,12 +685,17 @@ export function createDesktopWorkspaceTerminalAdapter({
         return sessionId ? (sessionState.get(sessionId) ?? null) : null;
       },
       subscribe(listener) {
+        if (socketLifecycle.disposed) {
+          return () => undefined;
+        }
         stateListeners.add(listener);
         return () => stateListeners.delete(listener);
       }
     },
     launchService: {
       async create(input: TerminalLaunchInput) {
+        socketLifecycle.assertActive();
+        const generation = socketLifecycle.generation;
         const session = await tuttidClient.createWorkspaceTerminal(
           workspaceId,
           {
@@ -594,28 +704,36 @@ export function createDesktopWorkspaceTerminalAdapter({
             profileId: input.profileId
           }
         );
+        socketLifecycle.assertGeneration(generation);
         const descriptor = toTerminalSessionDescriptor(session);
         rememberSession(descriptor);
         return descriptor;
       },
       async get(sessionId) {
+        socketLifecycle.assertActive();
+        const generation = socketLifecycle.generation;
         try {
           const session = await tuttidClient.getWorkspaceTerminal(
             workspaceId,
             sessionId
           );
+          socketLifecycle.assertGeneration(generation);
           const descriptor = toTerminalSessionDescriptor(session);
           rememberSession(descriptor);
           return descriptor;
         } catch {
+          socketLifecycle.assertGeneration(generation);
           return null;
         }
       },
       async terminate(input) {
+        socketLifecycle.assertActive();
+        const generation = socketLifecycle.generation;
         const session = await tuttidClient.terminateWorkspaceTerminal(
           workspaceId,
           input.sessionId
         );
+        socketLifecycle.assertGeneration(generation);
         rememberSession(toTerminalSessionDescriptor(session));
       }
     },
@@ -653,95 +771,4 @@ export function createDesktopWorkspaceTerminalAdapter({
     },
     transport
   };
-}
-
-function isMissingTerminalError(error: unknown): boolean {
-  const normalizedError = normalizeTuttidError(error);
-  const code = normalizedError?.code ?? getTuttidProtocolErrorCode(error);
-  const reason = normalizedError?.reason ?? null;
-  return (
-    code === "workspace_terminal_not_found" ||
-    (code === "invalid_request" && reason === "workspace_terminal_not_running")
-  );
-}
-
-function toTerminalSessionDescriptor(
-  session: Awaited<ReturnType<TuttidClient["createWorkspaceTerminal"]>>
-): TerminalSessionDescriptor {
-  return {
-    cwd: session.cwd,
-    profileId: session.profileId,
-    runtimeKind: session.runtimeKind,
-    sessionId: session.id,
-    status: session.status,
-    title: session.title
-  };
-}
-
-function waitForWebSocketOpen(socket: WebSocket): Promise<void> {
-  if (socket.readyState === WebSocket.OPEN) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(), { once: true });
-    socket.addEventListener(
-      "error",
-      () => reject(new Error("Terminal WebSocket connection failed.")),
-      { once: true }
-    );
-  });
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return String(error);
-}
-
-function encodeBinaryWebSocketPayload(data: string): string {
-  const bytes = Uint8Array.from(data, (value) => value.charCodeAt(0) & 0xff);
-  let binary = "";
-  for (const value of bytes) {
-    binary += String.fromCharCode(value);
-  }
-  return globalThis.btoa(binary);
-}
-
-interface TerminalWebSocketFrame {
-  code?: number | null;
-  cwd?: string | null;
-  data?: string;
-  error?: string | null;
-  fromSeq?: number | null;
-  profileId?: string | null;
-  runtimeKind?: TerminalMetadataEvent["runtimeKind"];
-  seq?: number;
-  sessionId: string;
-  signal?: string | null;
-  status?: TerminalStateEvent["status"];
-  title?: string | null;
-  toSeq?: number | null;
-  type: "error" | "exit" | "gap" | "metadata" | "output" | "state";
-}
-
-function parseTerminalWebSocketFrame(
-  data: unknown
-): TerminalWebSocketFrame | null {
-  if (typeof data !== "string") {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(data) as Partial<TerminalWebSocketFrame>;
-    return typeof parsed.type === "string" &&
-      typeof parsed.sessionId === "string"
-      ? (parsed as TerminalWebSocketFrame)
-      : null;
-  } catch {
-    return null;
-  }
 }

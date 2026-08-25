@@ -69,6 +69,13 @@ func (s *Service) availableComposerModelsForValidation(
 	workspaceID string,
 	cwd string,
 ) ([]string, bool, error) {
+	if catalog, enforced := enforcedAgentModelCatalog(s.ModelCatalog); enforced {
+		result, err := catalog.ListModels(ctx, provider)
+		if err != nil {
+			return nil, false, err
+		}
+		return agentModelIDs(result.Models), true, nil
+	}
 	switch agentprovider.Normalize(provider) {
 	case agentprovider.ClaudeCode:
 		models, ok := s.getLiveComposerModelOptions(provider, workspaceID, cwd, time.Now().UTC())
@@ -84,23 +91,27 @@ func (s *Service) availableComposerModelsForValidation(
 		if err != nil {
 			return nil, false, nil
 		}
-		values := make([]string, 0, len(result.Models))
-		seen := make(map[string]struct{}, len(result.Models))
-		for _, model := range result.Models {
-			id := strings.TrimSpace(model.ID)
-			if id == "" {
-				continue
-			}
-			if _, ok := seen[id]; ok {
-				continue
-			}
-			seen[id] = struct{}{}
-			values = append(values, id)
-		}
-		return values, true, nil
+		return agentModelIDs(result.Models), true, nil
 	default:
 		return nil, false, nil
 	}
+}
+
+func agentModelIDs(models []AgentModelOption) []string {
+	values := make([]string, 0, len(models))
+	seen := make(map[string]struct{}, len(models))
+	for _, model := range models {
+		id := strings.TrimSpace(model.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		values = append(values, id)
+	}
+	return values
 }
 
 func composerConfigOptionModelValues(options []ComposerConfigOptionValue) []string {

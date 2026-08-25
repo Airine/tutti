@@ -1,0 +1,175 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tutti-assignment-local-demo-vm
+  labels:
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+  annotations:
+    tutti.singularity-x.ai/isolation-evidence: development-emulation-only
+    tutti.singularity-x.ai/profile: development-emulation
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: tutti-assignment-local-demo-vm
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: tutti-assignment-local-demo-vm
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: arm64-emulation-cpu-hook
+  namespace: tutti-assignment-local-demo-vm
+  labels:
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+  annotations:
+    tutti.singularity-x.ai/profile: development-emulation
+data:
+  onDefineDomain.py: |
+    #!/usr/bin/env python3
+    import argparse
+    import sys
+    import xml.etree.ElementTree as ET
+
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--domain", required=True)
+    parser.add_argument("--vmi")
+    arguments, _ = parser.parse_known_args()
+
+    domain = ET.fromstring(arguments.domain)
+    cpu = domain.find("cpu")
+    if cpu is None:
+        raise RuntimeError("KubeVirt domain XML has no CPU element")
+
+    cpu.attrib.clear()
+    cpu.set("mode", "custom")
+    cpu.set("match", "exact")
+    for existing_model in cpu.findall("model"):
+        cpu.remove(existing_model)
+    model = ET.Element("model", {"fallback": "forbid"})
+    model.text = "max"
+    cpu.insert(0, model)
+
+    sys.stdout.write(ET.tostring(domain, encoding="unicode"))
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: assignment-state
+  namespace: tutti-assignment-local-demo-vm
+  labels:
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+    tutti.singularity-x.ai/storage-role: state
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: assignment-workspace
+  namespace: tutti-assignment-local-demo-vm
+  labels:
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+    tutti.singularity-x.ai/storage-role: workspace
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: assignment-local-demo
+  namespace: tutti-assignment-local-demo-vm
+  labels:
+    app.kubernetes.io/component: assignment-vm
+    app.kubernetes.io/part-of: tutti-enterprise-sandbox
+    tutti.singularity-x.ai/assignment: assignment-local-demo
+  annotations:
+    tutti.singularity-x.ai/isolation-evidence: development-emulation-only
+spec:
+  runStrategy: Halted
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: assignment-vm
+        tutti.singularity-x.ai/assignment: assignment-local-demo
+      annotations:
+        hooks.kubevirt.io/hookSidecars: >-
+          [{"args":["--version","v1alpha2"],"configMap":{"name":"arm64-emulation-cpu-hook","key":"onDefineDomain.py","hookPath":"/usr/bin/onDefineDomain"}}]
+    spec:
+      architecture: arm64
+      domain:
+        cpu:
+          cores: 2
+        devices:
+          autoattachGraphicsDevice: false
+          autoattachMemBalloon: false
+          autoattachPodInterface: false
+          autoattachSerialConsole: true
+          disks:
+            - name: root
+              disk:
+                bus: virtio
+            - name: cloud-init
+              disk:
+                bus: virtio
+            - name: state
+              disk:
+                bus: virtio
+            - name: workspace
+              disk:
+                bus: virtio
+          rng: {}
+        firmware:
+          bootloader:
+            efi:
+              secureBoot: false
+        machine:
+          type: virt
+        resources:
+          requests:
+            cpu: "1"
+            memory: 512Mi
+          limits:
+            cpu: "2"
+            memory: 1Gi
+      hostname: assignment-local-demo
+      terminationGracePeriodSeconds: 30
+      volumes:
+        - name: root
+          containerDisk:
+            image: quay.io/kubevirt/cirros-container-disk-demo@sha256:ebdb8d8b9b480f6ee7664ed3fdde8428767664f507d98f94090edeff04d7ebf2
+            imagePullPolicy: IfNotPresent
+        - name: cloud-init
+          cloudInitNoCloud:
+            userData: |
+              #!/bin/sh
+              echo "TUTTI_KUBEVIRT_GUEST_READY arch=$(uname -m)" >/dev/ttyS0
+        - name: state
+          persistentVolumeClaim:
+            claimName: assignment-state
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: assignment-workspace

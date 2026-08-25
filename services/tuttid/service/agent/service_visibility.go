@@ -11,6 +11,9 @@ func (s *Service) UpdateVisible(ctx context.Context, workspaceID string, agentSe
 	if workspaceID == "" || agentSessionID == "" {
 		return Session{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return Session{}, err
+	}
 	session, err := s.controller().SetVisible(ctx, RuntimeSetVisibleInput{
 		WorkspaceID:    workspaceID,
 		AgentSessionID: agentSessionID,
@@ -19,9 +22,9 @@ func (s *Service) UpdateVisible(ctx context.Context, workspaceID string, agentSe
 	if err != nil {
 		return Session{}, normalizeRuntimeError(err)
 	}
-	return serviceSessionWithComposerSkillOptions(
+	return s.projectSession(ctx, serviceSessionWithComposerSkillOptions(
 		session,
 		s.controller().CanResume(runtimeResumeInputFromRuntimeSession(session)),
 		s.discoverComposerSkillOptions(session.Provider, session.Cwd, session.Env),
-	), nil
+	))
 }

@@ -1,40 +1,61 @@
-import type { BufferedTerminalInputQueue } from "./inputQueue.ts";
-import { writeQueuedTerminalInput } from "./inputQueue.ts";
-import type { TerminalTransport } from "../contracts/index.ts";
+import type { TerminalDataEvent } from "../contracts/index.ts";
 import type { TerminalSessionRecoveryDiagnostics } from "./sessionDiagnostics.ts";
 import type { TerminalSessionControllerStore } from "./sessionControllerStore.ts";
 import type { TerminalSessionTransportRuntime } from "./sessionTransportRuntime.ts";
 
 export interface TerminalSessionRecoveryHandle {
   dispose(): void;
-  start(): Promise<void>;
+  start(): Promise<boolean>;
 }
 
 export function createTerminalSessionRecovery(input: {
   diagnostics: TerminalSessionRecoveryDiagnostics;
-  inputQueue: BufferedTerminalInputQueue;
+  flushInputQueue: () => Promise<void>;
   onRecoverableDetach: () => void;
+  onTerminalUnavailable: () => void;
   onWriteReadyChange: (ready: boolean) => void;
   replayGapMessage: string;
   sessionId: string;
   snapshotTruncatedMessage: string;
   store: TerminalSessionControllerStore;
-  transport: TerminalTransport;
   transportRuntime: TerminalSessionTransportRuntime;
 }): TerminalSessionRecoveryHandle {
   let disposed = false;
+  let generation = 0;
   let hydrationReady = false;
-  const hydrationReplayChunks: string[] = [];
+  let lastDataSeq: number | undefined;
+  let terminalUnavailable = false;
+  const hydrationReplayChunks: TerminalDataEvent[] = [];
+
+  const invalidateHydration = () => {
+    generation += 1;
+    hydrationReady = false;
+    hydrationReplayChunks.length = 0;
+  };
+
+  const isCurrentGeneration = (candidate: number) =>
+    !disposed && !terminalUnavailable && generation === candidate;
+
+  const appendDataEvent = (event: TerminalDataEvent) => {
+    if (event.seq !== undefined) {
+      if (lastDataSeq !== undefined && event.seq <= lastDataSeq) {
+        return false;
+      }
+      lastDataSeq = event.seq;
+    }
+    input.store.appendRawOutput(event.data, event.bytes);
+    return true;
+  };
 
   const disposeData = input.transportRuntime.onData((event) => {
     if (disposed || event.sessionId !== input.sessionId) {
       return;
     }
     if (!hydrationReady) {
-      hydrationReplayChunks.push(event.data);
+      hydrationReplayChunks.push(event);
       return;
     }
-    input.store.appendRawOutput(event.data);
+    appendDataEvent(event);
   });
 
   const disposeState = input.transportRuntime.onState((event) => {
@@ -50,20 +71,30 @@ export function createTerminalSessionRecovery(input: {
         toSeq: event.gapEndSeq
       });
       input.store.setSurfaceError(input.replayGapMessage);
+      invalidateHydration();
+      lastDataSeq = undefined;
+      input.store.resetByteContinuity();
+      input.onWriteReadyChange(false);
+      input.store.setInputReady(false);
+      input.onRecoverableDetach();
       return;
     }
     if (event.error) {
       input.store.setSurfaceError(event.error);
     }
     if (event.status === "detached") {
+      invalidateHydration();
       input.onWriteReadyChange(false);
       input.store.setInputReady(false);
       input.onRecoverableDetach();
       return;
     }
-    if (event.status === "exited") {
+    if (event.status === "exited" || event.status === "failed") {
+      terminalUnavailable = true;
+      invalidateHydration();
       input.onWriteReadyChange(false);
       input.store.setInputReady(false);
+      input.onTerminalUnavailable();
     }
   });
 
@@ -71,8 +102,11 @@ export function createTerminalSessionRecovery(input: {
     if (disposed || event.sessionId !== input.sessionId) {
       return;
     }
+    terminalUnavailable = true;
+    invalidateHydration();
     input.onWriteReadyChange(false);
     input.store.setInputReady(false);
+    input.onTerminalUnavailable();
   });
 
   const disposeMetadata = input.transportRuntime.onMetadata(() => undefined);
@@ -83,31 +117,38 @@ export function createTerminalSessionRecovery(input: {
         return;
       }
       disposed = true;
-      hydrationReady = false;
-      hydrationReplayChunks.length = 0;
+      invalidateHydration();
       disposeData();
       disposeState();
       disposeExit();
       disposeMetadata();
     },
     async start() {
+      if (disposed || terminalUnavailable) {
+        return false;
+      }
+      const startGeneration = generation + 1;
+      generation = startGeneration;
+      hydrationReady = false;
+      hydrationReplayChunks.length = 0;
       input.diagnostics.hydrationStart();
       input.diagnostics.snapshotStart();
 
       try {
         const snapshot = await input.transportRuntime.snapshot();
-        if (disposed) {
-          return;
+        if (!isCurrentGeneration(startGeneration)) {
+          return false;
         }
-        input.store.replaceRawOutput(snapshot.data);
+        lastDataSeq = snapshot.toSeq;
+        input.store.replaceRawOutput(snapshot.data, snapshot.bytes);
         const snapshotState = input.store.getState();
         input.diagnostics.outputProjected({
           contentEpoch: snapshotState.contentEpoch,
-          previewHead: previewTerminalOutput(snapshot.data, "head"),
-          previewTail: previewTerminalOutput(snapshot.data, "tail"),
+          previewHead: previewTerminalOutput(snapshotState.rawOutput, "head"),
+          previewTail: previewTerminalOutput(snapshotState.rawOutput, "tail"),
           rawBytes: snapshotState.rawOutput.length,
           source: "snapshot",
-          writeBytes: snapshot.data.length
+          writeBytes: snapshot.bytes?.byteLength ?? snapshot.data.length
         });
         if (snapshot.truncated) {
           input.store.setSurfaceError(input.snapshotTruncatedMessage);
@@ -120,46 +161,52 @@ export function createTerminalSessionRecovery(input: {
         });
         input.diagnostics.attachStart(snapshot.toSeq ?? null);
         await input.transportRuntime.attach(snapshot.toSeq);
-        if (disposed) {
-          return;
+        if (!isCurrentGeneration(startGeneration)) {
+          return false;
         }
         hydrationReady = true;
         const replayChunks = hydrationReplayChunks.splice(0);
-        replayChunks.forEach((chunk) => {
-          input.store.appendRawOutput(chunk);
-        });
-        if (replayChunks.length > 0) {
+        const acceptedReplayChunks = replayChunks.filter(appendDataEvent);
+        if (acceptedReplayChunks.length > 0) {
           const replayState = input.store.getState();
           input.diagnostics.outputProjected({
             contentEpoch: replayState.contentEpoch,
-            previewHead: previewTerminalOutput(replayChunks.join(""), "head"),
-            previewTail: previewTerminalOutput(replayChunks.join(""), "tail"),
+            previewHead: previewTerminalOutput(
+              acceptedReplayChunks.map((chunk) => chunk.data).join(""),
+              "head"
+            ),
+            previewTail: previewTerminalOutput(
+              acceptedReplayChunks.map((chunk) => chunk.data).join(""),
+              "tail"
+            ),
             rawBytes: replayState.rawOutput.length,
             source: "replay",
-            writeBytes: replayChunks.reduce(
-              (total, chunk) => total + chunk.length,
+            writeBytes: acceptedReplayChunks.reduce(
+              (total, chunk) =>
+                total + (chunk.bytes?.byteLength ?? chunk.data.length),
               0
             )
           });
         }
+        await input.flushInputQueue();
+        if (!isCurrentGeneration(startGeneration)) {
+          return false;
+        }
         input.onWriteReadyChange(true);
         input.store.setInputReady(true);
-        await writeQueuedTerminalInput({
-          queue: input.inputQueue,
-          sessionId: input.sessionId,
-          transport: input.transport
-        });
-        if (disposed) {
-          return;
-        }
         input.diagnostics.attachComplete();
-        input.diagnostics.hydrationComplete(replayChunks.length);
+        input.diagnostics.hydrationComplete(acceptedReplayChunks.length);
+        return true;
       } catch (error) {
-        if (disposed) {
-          return;
+        if (!isCurrentGeneration(startGeneration)) {
+          return false;
         }
+        hydrationReady = false;
+        input.onWriteReadyChange(false);
+        input.store.setInputReady(false);
         input.diagnostics.attachError();
         input.store.setSurfaceError(errorMessage(error));
+        return false;
       }
     }
   };

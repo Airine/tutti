@@ -491,7 +491,7 @@ func (a *CodexAppServerAdapter) appServerNotificationRoute(
 		return appServerNotificationRoute{drop: true}
 	}
 	if child.normalizer == nil {
-		child.normalizer = newACPTurnNormalizer()
+		child.normalizer = newACPTurnNormalizer(!a.hostRuntimeDiscoveryDisabled)
 		a.storeAppServerChildThread(session.AgentSessionID, eventThreadID, child)
 	}
 	return appServerNotificationRoute{
@@ -573,7 +573,7 @@ func (a *CodexAppServerAdapter) rememberAppServerChildThreads(agentSessionID str
 		context := &codexAppServerThreadContext{
 			parentThreadID: parentThreadID,
 			parentItemID:   parentItemID,
-			normalizer:     newACPTurnNormalizer(),
+			normalizer:     newACPTurnNormalizer(!a.hostRuntimeDiscoveryDisabled),
 		}
 		if dropped := appSession.recentForeignDrops[childThreadID]; dropped > 0 {
 			context.droppedBeforeRegistration = dropped
@@ -983,8 +983,46 @@ func (a *CodexAppServerAdapter) applyGoalUpdate(agentSessionID string, goal map[
 	if appSession == nil {
 		return "", "", false
 	}
+	return applyGoalUpdateLocked(agentSessionID, appSession, goal)
+}
+
+// applyGoalUpdateIfCurrent applies a background-restored goal only when both
+// the live session identity and its goal revision still match the snapshot
+// captured before the RPC. A resumed/replaced session can restart its revision
+// at zero, so checking the session pointer as well as the revision is required.
+func (a *CodexAppServerAdapter) applyGoalUpdateIfCurrent(
+	agentSessionID string,
+	expectedSession *codexAppServerSession,
+	expectedRevision uint64,
+	goal map[string]any,
+) bool {
+	if a == nil || len(goal) == 0 || expectedSession == nil {
+		return false
+	}
+	agentSessionID = strings.TrimSpace(agentSessionID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	appSession := a.sessions[agentSessionID]
+	if appSession != expectedSession || appSession.goalRevision != expectedRevision {
+		slog.Info("agent session app-server stale restored goal ignored",
+			"event", "agent_session.app_server.goal.restore_stale",
+			"agent_session_id", agentSessionID,
+			"expected_revision", expectedRevision,
+		)
+		return false
+	}
+	applyGoalUpdateLocked(agentSessionID, appSession, goal)
+	return true
+}
+
+func applyGoalUpdateLocked(
+	agentSessionID string,
+	appSession *codexAppServerSession,
+	goal map[string]any,
+) (oldStatus, newStatus string, statusChanged bool) {
 	oldStatus = strings.TrimSpace(asString(appSession.goal["status"]))
 	appSession.goal = clonePayload(goal)
+	appSession.goalRevision++
 	newStatus = strings.TrimSpace(asString(appSession.goal["status"]))
 	if oldStatus != newStatus {
 		slog.Info("agent session app-server goal status changed",
@@ -1012,6 +1050,9 @@ func (a *CodexAppServerAdapter) applyGoalClear(agentSessionID string) {
 		)
 	}
 	appSession.goal = nil
+	// Clearing an already-empty projection is still authoritative: invalidate
+	// any older startup fetch that could otherwise restore a deleted goal.
+	appSession.goalRevision++
 }
 
 func appServerRateLimitQuotas(snapshot map[string]any) []map[string]any {

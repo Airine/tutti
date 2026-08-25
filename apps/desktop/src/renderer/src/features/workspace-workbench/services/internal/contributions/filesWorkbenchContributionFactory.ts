@@ -8,6 +8,7 @@ export const filesWorkbenchContributionFactory: DesktopWorkbenchContributionFact
   {
     id: "workspace-files",
     order: 10,
+    requiredRemoteCapability: "files",
     create(context) {
       const filesLabel = context.i18n.t(
         workspaceWorkbenchDesktopI18nKeys.nodes.files

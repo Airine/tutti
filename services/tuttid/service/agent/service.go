@@ -26,22 +26,15 @@ var (
 	ErrSessionSettingsRequireNewSession = errors.New("agent session settings update requires a new session to preserve context")
 )
 
-func NewService(runtime RuntimeController) *Service {
-	if runtime == nil {
-		panic("agent service requires a runtime")
-	}
-	return &Service{
-		Runtime:                   runtime,
-		skillOptionsCache:         newComposerSkillOptionsCache(),
-		providerAvailabilityCache: newProviderAvailabilityCache(),
-		capabilityCatalogCache:    newComposerCapabilityCatalogCache(),
-		liveModelCache:            newComposerLiveModelCache(),
-		claudeStartupLock:         newClaudeStartupSerializer(),
-	}
-}
-
 func (s *Service) Create(ctx context.Context, workspaceID string, input CreateSessionInput) (Session, error) {
 	workspaceID = strings.TrimSpace(workspaceID)
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return Session{}, err
+	}
+	input, err := s.SessionFeaturePolicy.applyCreateInput(input)
+	if err != nil {
+		return Session{}, err
+	}
 	input.AgentTargetID = strings.TrimSpace(input.AgentTargetID)
 	launch, err := s.resolveCreateSessionLaunch(ctx, input)
 	if err != nil {
@@ -88,7 +81,10 @@ func (s *Service) Create(ctx context.Context, workspaceID string, input CreateSe
 	s.reportAgentServiceNodeSuccess(ctx, input.AgentSessionID, "session_create", "provider_runtime_checked", provider, nodeStartedAt)
 	logAgentSubmitTrace("service.create.provider_ready", workspaceID, input.AgentSessionID, input.Metadata, nil)
 	requestedModel := value(input.Model)
-	input.Model = s.resolveCreateSessionModel(ctx, provider, input.Model)
+	input.Model, err = s.resolveCreateSessionModel(ctx, provider, input.Model)
+	if err != nil {
+		return Session{}, err
+	}
 	nodeStartedAt = time.Now()
 	if err := s.validateComposerModelForCreate(ctx, provider, workspaceID, value(input.Cwd), requestedModel); err != nil {
 		s.reportAgentServiceNodeFailure(ctx, input.AgentSessionID, "session_create", "model_validated", provider, nodeStartedAt, err)
@@ -99,7 +95,7 @@ func (s *Service) Create(ctx context.Context, workspaceID string, input CreateSe
 		"model": value(input.Model),
 	})
 	nodeStartedAt = time.Now()
-	cwd, err := s.resolveCwd(ctx, input.Cwd)
+	cwd, err := s.resolveSessionCWD(ctx, workspaceID, input.Cwd)
 	if err != nil {
 		s.reportAgentServiceNodeFailure(ctx, input.AgentSessionID, "session_create", "cwd_resolved", provider, nodeStartedAt, err)
 		return Session{}, err
@@ -174,11 +170,11 @@ func (s *Service) Create(ctx context.Context, workspaceID string, input CreateSe
 		"session_status": session.Status,
 	})
 	if len(normalizedContent) == 0 {
-		return serviceSessionWithComposerSkillOptions(
+		return s.projectSession(ctx, serviceSessionWithComposerSkillOptions(
 			session,
 			s.controller().CanResume(runtimeResumeInputFromRuntimeSession(session)),
 			s.discoverComposerSkillOptions(session.Provider, session.Cwd, session.Env),
-		), nil
+		))
 	}
 	nodeStartedAt = time.Now()
 	if err := s.validatePromptContentForExec(ctx, workspaceID, session.ID, normalizedContent); err != nil {
@@ -228,11 +224,11 @@ func (s *Service) Create(ctx context.Context, workspaceID string, input CreateSe
 	if refreshed, ok := s.controller().Session(workspaceID, session.ID); ok {
 		session = refreshed
 	}
-	return serviceSessionWithComposerSkillOptions(
+	return s.projectSession(ctx, serviceSessionWithComposerSkillOptions(
 		session,
 		s.controller().CanResume(runtimeResumeInputFromRuntimeSession(session)),
 		s.discoverComposerSkillOptions(session.Provider, session.Cwd, session.Env),
-	), nil
+	))
 }
 
 type resolvedCreateSessionLaunch struct {
@@ -278,18 +274,29 @@ func (s *Service) resolveCreateSessionLaunch(ctx context.Context, input CreateSe
 	}, nil
 }
 
-func (s *Service) resolveCreateSessionModel(ctx context.Context, provider string, model *string) *string {
+func (s *Service) resolveCreateSessionModel(
+	ctx context.Context,
+	provider string,
+	model *string,
+) (*string, error) {
 	resolved := normalizeComposerModelForProvider(
 		provider,
 		clampComposerModelForProvider(provider, value(model)),
 	)
+	if policy, ok := enforcedAgentModelCatalog(s.ModelCatalog); ok {
+		allowed, err := policy.ResolveAllowedModel(ctx, provider, resolved)
+		if err != nil {
+			return nil, err
+		}
+		resolved = allowed
+	}
 	if resolved == "" {
 		resolved = composerDefaultModel(ctx, provider, s.ModelCatalog)
 	}
 	if resolved == "" {
-		return nil
+		return nil, nil
 	}
-	return &resolved
+	return &resolved, nil
 }
 
 func agentSessionIDOrNew(agentSessionID string) string {
@@ -310,6 +317,7 @@ func (s *Service) prepareRuntime(ctx context.Context, workspaceID string, cwd st
 		return preparedRuntime{Cwd: cwd}, nil
 	}
 	provider := strings.TrimSpace(input.Provider)
+	browserUse, computerUse := s.SessionFeaturePolicy.prepareRuntimeFeatureFlags(provider, input)
 	prepared, err := s.RuntimePreparer.Prepare(ctx, agentsidecarservice.PrepareInput{
 		WorkspaceID:       workspaceID,
 		AgentSessionID:    strings.TrimSpace(input.AgentSessionID),
@@ -319,8 +327,8 @@ func (s *Service) prepareRuntime(ctx context.Context, workspaceID string, cwd st
 		Title:             value(input.Title),
 		PermissionModeID:  value(input.PermissionModeID),
 		PlanMode:          clampComposerPlanModeForProvider(provider, valueBool(input.PlanMode)),
-		BrowserUse:        clampComposerBrowserUseForProvider(provider, input.BrowserUse),
-		ComputerUse:       clampComposerComputerUseForProvider(provider, input.ComputerUse),
+		BrowserUse:        browserUse,
+		ComputerUse:       computerUse,
 		ProviderTargetRef: clonePayload(input.ProviderTargetRef),
 		Model:             clampComposerModelForProvider(provider, value(input.Model)),
 		ReasoningEffort: normalizeReasoningEffortForProvider(
@@ -377,39 +385,15 @@ func (s *Service) Get(ctx context.Context, workspaceID string, agentSessionID st
 	return s.get(ctx, workspaceID, agentSessionID, true)
 }
 
-func (s *Service) ReadAttachment(ctx context.Context, workspaceID string, agentSessionID string, attachmentID string) (PromptAttachment, error) {
-	_ = ctx
-	workspaceID = strings.TrimSpace(workspaceID)
-	agentSessionID = strings.TrimSpace(agentSessionID)
-	attachmentID = strings.TrimSpace(attachmentID)
-	if workspaceID == "" || agentSessionID == "" || attachmentID == "" {
-		return PromptAttachment{}, ErrInvalidArgument
-	}
-	store := s.PromptAttachmentStore
-	if strings.TrimSpace(store.RootDir) == "" {
-		return PromptAttachment{}, ErrSessionNotFound
-	}
-	return store.ReadAttachment(workspaceID, agentSessionID, attachmentID)
-}
-
-func (s *Service) LocalAttachmentPath(ctx context.Context, workspaceID string, agentSessionID string, attachmentID string, mimeType string) (string, error) {
-	workspaceID = strings.TrimSpace(workspaceID)
-	agentSessionID = strings.TrimSpace(agentSessionID)
-	attachmentID = strings.TrimSpace(attachmentID)
-	if workspaceID == "" || agentSessionID == "" || attachmentID == "" {
-		return "", ErrInvalidArgument
-	}
-	if _, err := s.Get(ctx, workspaceID, agentSessionID); err != nil {
-		return "", err
-	}
-	store := s.PromptAttachmentStore
-	if strings.TrimSpace(store.RootDir) == "" {
-		return "", ErrSessionNotFound
-	}
-	return store.LocalPath(workspaceID, agentSessionID, attachmentID, mimeType)
-}
-
 func (s *Service) get(ctx context.Context, workspaceID string, agentSessionID string, reconcileStaleTurn bool) (Session, error) {
+	workspaceID = strings.TrimSpace(workspaceID)
+	agentSessionID = strings.TrimSpace(agentSessionID)
+	if workspaceID == "" || agentSessionID == "" {
+		return Session{}, ErrInvalidArgument
+	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return Session{}, err
+	}
 	session, ok := s.controller().Session(workspaceID, agentSessionID)
 	if ok {
 		if reconcileStaleTurn {
@@ -430,7 +414,7 @@ func (s *Service) get(ctx context.Context, workspaceID string, agentSessionID st
 				service = serviceSessionWithPersistedFreshness(session, persisted, resumable)
 			}
 		}
-		return service, nil
+		return s.projectSession(ctx, service)
 	}
 	if reconcileStaleTurn {
 		if _, err := s.reconcilePersistedStaleTurn(ctx, workspaceID, agentSessionID); err != nil {
@@ -445,10 +429,10 @@ func (s *Service) get(ctx context.Context, workspaceID string, agentSessionID st
 				}
 				return Session{}, ErrSessionNotFound
 			}
-			return sessionFromPersisted(
+			return s.projectSession(ctx, sessionFromPersisted(
 				persisted,
 				persistedSessionCanResume(s.controller(), persisted),
-			), nil
+			))
 		}
 	}
 	return Session{}, ErrSessionNotFound
@@ -459,6 +443,9 @@ func (s *Service) Delete(ctx context.Context, workspaceID string, agentSessionID
 	agentSessionID = strings.TrimSpace(agentSessionID)
 	if workspaceID == "" || agentSessionID == "" {
 		return false, ErrInvalidArgument
+	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return false, err
 	}
 	runtimeClosed := false
 	if _, ok := s.controller().Session(workspaceID, agentSessionID); ok {
@@ -498,6 +485,9 @@ func (s *Service) Clear(ctx context.Context, workspaceID string) (ClearSessionsR
 	if workspaceID == "" {
 		return ClearSessionsResult{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return ClearSessionsResult{}, err
+	}
 	for _, session := range s.controller().Sessions(workspaceID) {
 		if err := s.controller().Close(ctx, RuntimeCloseInput{
 			WorkspaceID:    workspaceID,
@@ -522,6 +512,9 @@ func (s *Service) UpdatePin(ctx context.Context, workspaceID string, agentSessio
 	if workspaceID == "" || agentSessionID == "" {
 		return Session{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return Session{}, err
+	}
 	updater, ok := s.SessionReader.(SessionPinUpdater)
 	if !ok {
 		return Session{}, ErrSessionNotFound
@@ -538,12 +531,12 @@ func (s *Service) UpdatePin(ctx context.Context, workspaceID string, agentSessio
 			runtime,
 			s.controller().CanResume(runtimeResumeInputFromRuntimeSession(runtime)),
 		)
-		return mergePersistedSessionState(service, persisted), nil
+		return s.projectSession(ctx, mergePersistedSessionState(service, persisted))
 	}
-	return sessionFromPersisted(
+	return s.projectSession(ctx, sessionFromPersisted(
 		persisted,
 		persistedSessionCanResume(s.controller(), persisted),
-	), nil
+	))
 }
 
 func (s *Service) cleanupRuntime(ctx context.Context, workspaceID string, agentSessionID string) error {
@@ -705,20 +698,38 @@ func (s *Service) Cancel(ctx context.Context, workspaceID string, agentSessionID
 }
 
 func (s *Service) UpdateSettings(ctx context.Context, workspaceID string, agentSessionID string, settings ComposerSettingsPatch) (Session, error) {
+	settings, err := s.SessionFeaturePolicy.applySettingsPatch(settings)
+	if err != nil {
+		return Session{}, err
+	}
 	ensured, err := s.ensureRuntimeSessionResult(ctx, workspaceID, agentSessionID)
 	if err != nil {
 		return Session{}, err
 	}
+	provider := strings.TrimSpace(ensured.Session.Provider)
+	if settings.Model != nil {
+		normalizedModel := normalizeComposerModelForProvider(
+			provider,
+			clampComposerModelForProvider(provider, *settings.Model),
+		)
+		if policy, ok := enforcedAgentModelCatalog(s.ModelCatalog); ok {
+			normalizedModel, err = policy.ResolveAllowedModel(ctx, provider, normalizedModel)
+			if err != nil {
+				return Session{}, err
+			}
+		}
+		settings.Model = &normalizedModel
+	}
 	if settings.ReasoningEffort != nil {
 		normalizedReasoningEffort := normalizeReasoningEffortForProvider(
-			strings.TrimSpace(ensured.Session.Provider),
+			provider,
 			*settings.ReasoningEffort,
 		)
 		settings.ReasoningEffort = &normalizedReasoningEffort
 	}
 	if settings.Speed != nil {
 		normalizedSpeed := normalizeSpeedForProvider(
-			strings.TrimSpace(ensured.Session.Provider),
+			provider,
 			*settings.Speed,
 		)
 		settings.Speed = &normalizedSpeed
@@ -767,62 +778,6 @@ func (s *Service) persistUpdatedRuntimeSettings(ctx context.Context, workspaceID
 	return err
 }
 
-func (s *Service) SubmitInteractive(ctx context.Context, workspaceID string, agentSessionID string, requestID string, input SubmitInteractiveInput) (Session, error) {
-	ensured, err := s.ensureRuntimeSessionResult(ctx, workspaceID, agentSessionID)
-	if err != nil {
-		return Session{}, err
-	}
-	if ensured.StaleTurnReconciled {
-		return s.get(ctx, workspaceID, agentSessionID, false)
-	}
-	if err := s.controller().SubmitInteractive(ctx, RuntimeSubmitInteractiveInput{
-		WorkspaceID:    workspaceID,
-		AgentSessionID: agentSessionID,
-		RequestID:      requestID,
-		Action:         optionalInputString(input.Action),
-		OptionID:       optionalInputString(input.OptionID),
-		Payload:        input.Payload,
-	}); err != nil {
-		if isStaleInteractiveRequestError(err) {
-			reconciled, recErr := s.reconcilePersistedStaleTurn(ctx, workspaceID, agentSessionID)
-			if recErr != nil {
-				return Session{}, recErr
-			}
-			if reconciled {
-				return s.get(ctx, workspaceID, agentSessionID, false)
-			}
-		}
-		return Session{}, normalizeRuntimeError(err)
-	}
-	return s.Get(ctx, workspaceID, agentSessionID)
-}
-
-func (s *Service) Subscribe(ctx context.Context, input StreamInput) (EventStream, error) {
-	workspaceID := strings.TrimSpace(input.WorkspaceID)
-	agentSessionID := strings.TrimSpace(input.AgentSessionID)
-	if workspaceID == "" || agentSessionID == "" {
-		return EventStream{}, ErrInvalidArgument
-	}
-	if _, err := s.ensureRuntimeSession(ctx, workspaceID, agentSessionID); err != nil {
-		return EventStream{}, err
-	}
-	events, unsubscribe, ok := s.controller().Subscribe(workspaceID, agentSessionID)
-	if !ok {
-		return EventStream{}, ErrSessionNotFound
-	}
-	return EventStream{
-		Events:      serviceStreamEvents(ctx, events),
-		Unsubscribe: unsubscribe,
-	}, nil
-}
-
 func (s *Service) controller() RuntimeController {
 	return s.Runtime
-}
-
-func optionalInputString(input *string) string {
-	if input == nil {
-		return ""
-	}
-	return strings.TrimSpace(*input)
 }

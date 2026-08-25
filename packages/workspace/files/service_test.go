@@ -64,6 +64,7 @@ type fakeAdapter struct {
 	uploadDir                LogicalPath
 	uploadPaths              []string
 	overwrite                bool
+	searchRoot               WorkspaceRoot
 	searchInput              SearchInput
 }
 
@@ -186,6 +187,7 @@ func (a *fakeAdapter) UploadFiles(_ context.Context, _ WorkspaceRoot, targetDire
 }
 
 func (a *fakeAdapter) Search(_ context.Context, root WorkspaceRoot, input SearchInput) (SearchResult, error) {
+	a.searchRoot = root
 	a.searchInput = input
 	return SearchResult{
 		WorkspaceID: root.WorkspaceID,
@@ -194,6 +196,40 @@ func (a *fakeAdapter) Search(_ context.Context, root WorkspaceRoot, input Search
 			{Path: "/workspace/README.md", Name: "README.md", Kind: EntryKindFile},
 		},
 	}, nil
+}
+
+func TestServiceSearchRebasesRelativePathForPathAwareRoot(t *testing.T) {
+	adapter := &fakeAdapter{}
+	service := Service{
+		Resolver: fakePathAwareResolver{
+			fakeResolver: fakeResolver{root: WorkspaceRoot{
+				LogicalRoot:  "/workspace",
+				PhysicalRoot: "/mnt/workspace",
+			}},
+			rootByPath: map[string]WorkspaceRoot{
+				"input/sub": {
+					LogicalRoot:  "/workspace/input",
+					PhysicalRoot: "/mnt/dataset",
+				},
+			},
+		},
+		Adapter: adapter,
+	}
+
+	_, err := service.Search(context.Background(), "ws-1", SearchInput{
+		Query:  "report",
+		Within: "input/sub",
+	})
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if adapter.searchRoot.LogicalRoot != "/workspace/input" ||
+		adapter.searchRoot.PhysicalRoot != "/mnt/dataset" {
+		t.Fatalf("search root = %#v", adapter.searchRoot)
+	}
+	if adapter.searchInput.Within != "/workspace/input/sub" {
+		t.Fatalf("search within = %q", adapter.searchInput.Within)
+	}
 }
 
 func TestServiceListDirectoryNormalizesPath(t *testing.T) {
@@ -251,6 +287,39 @@ func TestServiceListDirectoryUsesPathAwareRootForExternalAbsolutePath(t *testing
 	}
 	if adapter.listPath != "/var/folders/demo/T/codex-presentations" {
 		t.Fatalf("list path = %q", adapter.listPath)
+	}
+}
+
+func TestServiceListDirectoryRebasesRelativePathWhenPathAwareRootChanges(t *testing.T) {
+	t.Parallel()
+
+	adapter := &fakeAdapter{}
+	service := Service{
+		Resolver: fakePathAwareResolver{
+			fakeResolver: fakeResolver{root: WorkspaceRoot{
+				LogicalRoot:  "/workspace",
+				PhysicalRoot: "/srv/workspace",
+			}},
+			rootByPath: map[string]WorkspaceRoot{
+				"input/dataset": {
+					LogicalRoot:  "/workspace/input",
+					PhysicalRoot: "/mnt/dataset",
+				},
+			},
+		},
+		Adapter: adapter,
+	}
+
+	_, err := service.ListDirectory(context.Background(), "assignment-1", DirectoryListInput{
+		Path: "input/dataset",
+	})
+	if err != nil {
+		t.Fatalf("ListDirectory() error = %v", err)
+	}
+	if adapter.listRoot.LogicalRoot != "/workspace/input" ||
+		adapter.listRoot.PhysicalRoot != "/mnt/dataset" ||
+		adapter.listPath != "/workspace/input/dataset" {
+		t.Fatalf("relative path-aware route = root %#v path %q", adapter.listRoot, adapter.listPath)
 	}
 }
 

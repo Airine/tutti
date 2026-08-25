@@ -18,10 +18,21 @@ import {
   type IssueManagerReferenceSearchResponse,
   type ListAgentTargetsResponse,
   type ListWorkspacesResponse,
+  type ManagedModel,
+  type ManagedModelProviderConfig,
+  type PutManagedModelProviderRequest,
   type WorkspaceFilePreviewResponse,
+  type WorkspaceGitDiffResponse,
   type WorkspaceGitPatchSupportResponse,
   type WorkspaceGitPatchResponse
 } from "./index.ts";
+
+function jsonResponse(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), {
+    headers: { "content-type": "application/json" },
+    status
+  });
+}
 
 test("create workspace agent session request supports target-only authority", () => {
   const request = {
@@ -179,6 +190,104 @@ test("shared tuttid client unwraps agent target responses", async () => {
       }
     ]
   } satisfies ListAgentTargetsResponse);
+});
+
+test("shared tuttid client uses generated managed model provider operations", async () => {
+  const provider: ManagedModelProviderConfig = {
+    apiKey: "sk-test",
+    baseUrl: "https://models.example.test/v1",
+    enabled: true,
+    hasApiKey: true,
+    models: [{ id: "model-1", name: "Model One", provider: "openai" }],
+    provider: "openai",
+    updatedAt: "2026-07-10T12:00:00Z",
+    workspaceId: "ws-1"
+  };
+  const requests: Array<{
+    body: unknown;
+    method: string;
+    pathname: string;
+  }> = [];
+  const client = createTuttidClient({
+    fetch: async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const bodyText = await request.text();
+      requests.push({
+        body: bodyText ? JSON.parse(bodyText) : undefined,
+        method: request.method,
+        pathname: new URL(request.url).pathname
+      });
+      if (request.method === "GET") {
+        return jsonResponse({ providers: [provider] });
+      }
+      if (request.url.endsWith("/models")) {
+        return jsonResponse({ models: null });
+      }
+      if (request.method === "PUT") {
+        return jsonResponse({ provider });
+      }
+      return jsonResponse({ ok: true });
+    }
+  });
+  const putRequest = {
+    apiKey: "sk-test",
+    baseUrl: "https://models.example.test/v1",
+    enabled: true,
+    models: provider.models
+  } satisfies PutManagedModelProviderRequest;
+
+  assert.deepEqual(await client.listManagedModelProviders("ws-1"), {
+    providers: [provider]
+  });
+  assert.deepEqual(
+    await client.listManagedModelProviderModels("ws-1", "openai", {
+      apiKey: "sk-draft",
+      baseUrl: "https://draft.example.test/v1"
+    }),
+    { models: [] satisfies ManagedModel[] }
+  );
+  assert.deepEqual(
+    await client.putManagedModelProvider("ws-1", "openai", putRequest),
+    { provider }
+  );
+  assert.deepEqual(await client.deleteManagedModelProvider("ws-1", "openai"), {
+    ok: true
+  });
+  assert.deepEqual(await client.testManagedModelProvider("ws-1", "openai"), {
+    ok: true
+  });
+
+  assert.deepEqual(requests, [
+    {
+      body: undefined,
+      method: "GET",
+      pathname: "/v1/workspaces/ws-1/managed-model-providers"
+    },
+    {
+      body: {
+        apiKey: "sk-draft",
+        baseUrl: "https://draft.example.test/v1"
+      },
+      method: "POST",
+      pathname: "/v1/workspaces/ws-1/managed-model-providers/openai/models"
+    },
+    {
+      body: putRequest,
+      method: "PUT",
+      pathname: "/v1/workspaces/ws-1/managed-model-providers/openai"
+    },
+    {
+      body: undefined,
+      method: "DELETE",
+      pathname: "/v1/workspaces/ws-1/managed-model-providers/openai"
+    },
+    {
+      body: undefined,
+      method: "POST",
+      pathname: "/v1/workspaces/ws-1/managed-model-providers/openai/test"
+    }
+  ]);
 });
 
 test("shared tuttid client forwards bearer auth tokens", async () => {
@@ -838,6 +947,56 @@ test("shared tuttid client applies a workspace git patch", async () => {
     conflictedPaths: [],
     skippedPaths: [],
     status: "success"
+  });
+});
+
+test("shared tuttid client reads uncached workspace git changes without client-selected paths", async () => {
+  let requestCache: RequestCache = "default";
+  let requestMethod = "";
+  let requestPath = "";
+  let requestSearch = "";
+
+  const client = createTuttidClient({
+    fetch: async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      requestCache = request.cache;
+      requestMethod = request.method;
+      requestPath = url.pathname;
+      requestSearch = url.search;
+
+      return new Response(
+        JSON.stringify({
+          root: "/workspace",
+          stagedPatch: "diff --git a/staged.ts b/staged.ts\n",
+          status: "ready",
+          unstagedPatch: "",
+          untrackedPaths: ["notes.txt"]
+        } satisfies WorkspaceGitDiffResponse),
+        {
+          status: 200,
+          headers: {
+            "cache-control": "no-store",
+            "content-type": "application/json"
+          }
+        }
+      );
+    }
+  });
+
+  const response = await client.readWorkspaceGitDiff("ws-1");
+
+  assert.equal(requestCache, "no-store");
+  assert.equal(requestMethod, "GET");
+  assert.equal(requestPath, "/v1/workspaces/ws-1/git-diff");
+  assert.equal(requestSearch, "");
+  assert.deepEqual(response, {
+    root: "/workspace",
+    stagedPatch: "diff --git a/staged.ts b/staged.ts\n",
+    status: "ready",
+    unstagedPatch: "",
+    untrackedPaths: ["notes.txt"]
   });
 });
 

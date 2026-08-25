@@ -4,6 +4,7 @@ import type {
 } from "@tutti-os/agent-gui";
 import { createAgentQueuedPromptRuntime } from "@tutti-os/agent-gui/queued-prompt-runtime";
 import type { DesktopHostFilesApi, DesktopRuntimeApi } from "@preload/types";
+import type { DesktopRuntimeMode } from "@shared/contracts/runtime";
 import type { IReporterService } from "@renderer/features/analytics";
 import type { IWorkspaceUserProjectService } from "../../../workspace-user-project/index.ts";
 import { createDesktopAgentActivityRuntime } from "../createDesktopAgentActivityRuntime.ts";
@@ -21,6 +22,7 @@ export interface GetDesktopAgentActivityRuntimeServicesInput {
   reporterNow?: () => number;
   reporterService?: Pick<IReporterService, "trackEvents">;
   runtimeApi: DesktopRuntimeApi;
+  runtimeMode: DesktopRuntimeMode;
   warmupOpenclawGateway?: NonNullable<
     AgentActivityRuntime["warmupOpenclawGateway"]
   >;
@@ -37,7 +39,7 @@ const runtimeServicesByActivityService = new WeakMap<
 export function getDesktopAgentActivityRuntimeServices(
   input: GetDesktopAgentActivityRuntimeServicesInput
 ): DesktopAgentActivityRuntimeServices {
-  const workspaceKey = input.workspaceId.trim();
+  const workspaceKey = `${input.runtimeMode}:${input.workspaceId.trim()}`;
   let servicesByWorkspace = runtimeServicesByActivityService.get(
     input.workspaceAgentActivityService
   );
@@ -57,8 +59,11 @@ export function getDesktopAgentActivityRuntimeServices(
     {
       reporterNow: input.reporterNow,
       reporterService: input.reporterService,
-      hostFilesApi: input.hostFilesApi,
+      ...(input.runtimeMode === "local"
+        ? { hostFilesApi: input.hostFilesApi }
+        : {}),
       runtimeApi: input.runtimeApi,
+      runtimeMode: input.runtimeMode,
       warmupOpenclawGateway: input.warmupOpenclawGateway,
       workspaceUserProjectService: input.workspaceUserProjectService
     }

@@ -17,6 +17,7 @@ const (
 	IDLocalTuttiAgent = "local:tutti-agent"
 	IDLocalCursor     = "local:cursor"
 	IDLocalOpenCode   = "local:opencode"
+	IDLocalPi         = "local:pi"
 
 	LaunchRefTypeLocalCLI = "local_cli"
 
@@ -109,6 +110,7 @@ func DefaultSystemTargets(nowUnixMS int64) []Target {
 			CreatedAtUnixMS: nowUnixMS,
 			UpdatedAtUnixMS: nowUnixMS,
 		},
+		{ID: IDLocalPi, Provider: agentproviderbiz.Pi, LaunchRefJSON: MustLocalCLILaunchRefJSON(agentproviderbiz.Pi), Name: "Pi", IconKey: "pi", Enabled: true, Source: SourceSystem, SortOrder: 50, CreatedAtUnixMS: nowUnixMS, UpdatedAtUnixMS: nowUnixMS},
 	}
 }
 
@@ -239,6 +241,12 @@ func normalizeFirstIterationProvider(value string) string {
 		return agentproviderbiz.Cursor
 	case agentproviderbiz.OpenCode:
 		return agentproviderbiz.OpenCode
+	case agentproviderbiz.Pi:
+		return agentproviderbiz.Pi
+	case agentproviderbiz.Penguin:
+		return agentproviderbiz.Penguin
+	case agentproviderbiz.KimiCode:
+		return agentproviderbiz.KimiCode
 	default:
 		return ""
 	}

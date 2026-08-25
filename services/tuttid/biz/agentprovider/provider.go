@@ -11,6 +11,9 @@ const (
 	OpenClaw   = "openclaw"
 	OpenCode   = "opencode"
 	TuttiAgent = "tutti-agent"
+	Pi         = "pi"
+	Penguin    = "penguin"
+	KimiCode   = "kimi-code"
 )
 
 var allProviders = []string{
@@ -22,6 +25,9 @@ var allProviders = []string{
 	Hermes,
 	OpenClaw,
 	OpenCode,
+	Pi,
+	Penguin,
+	KimiCode,
 }
 
 func All() []string {
@@ -46,6 +52,12 @@ func Normalize(provider string) string {
 		return OpenClaw
 	case "open-code", "opencode-ai", OpenCode:
 		return OpenCode
+	case Pi:
+		return Pi
+	case Penguin:
+		return Penguin
+	case "kimi", "kimi_code", KimiCode:
+		return KimiCode
 	default:
 		return ""
 	}

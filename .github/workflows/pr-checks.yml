@@ -32,6 +32,7 @@ jobs:
             go.work.sum
             packages/agent/daemon/go.mod
             packages/agent/daemon/go.sum
+            packages/execution/backend/go.mod
             packages/appcli/core/go.mod
             packages/workbench/service/go.mod
             packages/workspace/files/go.mod
@@ -193,6 +194,7 @@ jobs:
             go.work.sum
             packages/agent/daemon/go.mod
             packages/agent/daemon/go.sum
+            packages/execution/backend/go.mod
             packages/workbench/service/go.mod
             packages/workspace/files/go.mod
             packages/workspace/issues/go.mod
@@ -207,6 +209,14 @@ jobs:
 
       - name: Check Codex app-server protocol generation
         run: pnpm check:codexproto-generated
+
+      - name: Run execution backend contract tests
+        working-directory: packages/execution/backend
+        run: go test ./...
+
+      - name: Run agent daemon tests
+        working-directory: packages/agent/daemon
+        run: go test ./...
 
       - name: Run App CLI core tests
         working-directory: packages/appcli/core
@@ -245,7 +255,10 @@ jobs:
           cache-dependency-path: |
             go.work
             go.work.sum
+            packages/agent/daemon/go.mod
+            packages/agent/daemon/go.sum
             packages/appcli/core/go.mod
+            packages/execution/backend/go.mod
             packages/workbench/service/go.mod
             packages/workspace/files/go.mod
             packages/workspace/issues/go.mod

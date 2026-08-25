@@ -71,6 +71,65 @@ func TestNewRuntimeUsesCustomAdapters(t *testing.T) {
 	}
 }
 
+func TestNewRuntimeResolverRequiredRejectsCustomAdapters(t *testing.T) {
+	t.Parallel()
+
+	_, err := NewRuntime(Config{
+		ProviderCommandMode: ProviderCommandModeResolverRequired,
+		Adapters:            []agentruntime.Adapter{testAdapter{provider: "test-agent"}},
+	})
+	if !errors.Is(err, ErrResolverRequiredCustomAdapters) {
+		t.Fatalf("NewRuntime() error = %v, want ErrResolverRequiredCustomAdapters", err)
+	}
+}
+
+func TestNewRuntimeResolverRequiredRejectsLocalProcessTransport(t *testing.T) {
+	t.Parallel()
+
+	_, err := NewRuntime(Config{
+		ProviderCommandMode: ProviderCommandModeResolverRequired,
+		ProcessTransport:    NewLocalProcessTransport(),
+		HostMetadata:        testHostMetadata(),
+	})
+	if !errors.Is(err, ErrRunnerProcessTransportRequired) {
+		t.Fatalf("NewRuntime() error = %v, want ErrRunnerProcessTransportRequired", err)
+	}
+}
+
+func TestNewRunnerProcessTransportBindsTrustedAssignmentForRestrictedRuntime(t *testing.T) {
+	t.Parallel()
+
+	client := facadeRunnerProcessClient{}
+	if transport, err := NewRunnerProcessTransport(client, "  "); transport != nil || !errors.Is(err, ErrRunnerAssignmentIDRequired) {
+		t.Fatalf("NewRunnerProcessTransport(blank) = %T, %v", transport, err)
+	}
+	if transport, err := NewRunnerProcessTransportWithConfig(client, RunnerProcessTransportConfig{
+		AssignmentID: "assignment-1",
+		LogicalRoot:  "/",
+	}); transport != nil || !errors.Is(err, ErrRunnerLogicalRootInvalid) {
+		t.Fatalf("NewRunnerProcessTransportWithConfig(root) = %T, %v", transport, err)
+	}
+	transport, err := NewRunnerProcessTransportWithConfig(client, RunnerProcessTransportConfig{
+		AssignmentID: " assignment-1 ",
+		LogicalRoot:  "/workspace",
+	})
+	if err != nil {
+		t.Fatalf("NewRunnerProcessTransportWithConfig() error = %v", err)
+	}
+	runtime, err := NewRuntime(Config{
+		ProviderCommandMode: ProviderCommandModeResolverRequired,
+		ProviderCommandResolver: func(context.Context, string) (ProviderCommand, error) {
+			return ProviderCommand{Command: []string{"agent"}}, nil
+		},
+		ProcessTransport: transport,
+		HostMetadata:     testHostMetadata(),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime() error = %v", err)
+	}
+	runtime.Close()
+}
+
 func TestNewRuntimeAppliesProviderLaunchPreparerToCustomAdapters(t *testing.T) {
 	t.Parallel()
 
@@ -145,6 +204,14 @@ func TestRuntimeCloseForceClosesLiveProviderSessions(t *testing.T) {
 	if adapter.isLive(started.Session.AgentSessionID) {
 		t.Fatal("adapter still reports live session after Runtime.Close")
 	}
+	_, err = runtime.Controller().Start(context.Background(), agentruntime.StartInput{
+		RoomID:         "workspace-1",
+		AgentSessionID: "after-close",
+		Provider:       "test-agent",
+	})
+	if !errors.Is(err, ErrControllerClosing) {
+		t.Fatalf("Start() after Runtime.Close error = %v, want %v", err, ErrControllerClosing)
+	}
 }
 
 func testHostMetadata() HostMetadata {
@@ -161,6 +228,24 @@ func testHostMetadata() HostMetadata {
 
 type testAdapter struct {
 	provider string
+}
+
+type facadeRunnerProcessClient struct{}
+
+func (facadeRunnerProcessClient) StartProcess(
+	context.Context,
+	context.Context,
+	agentruntime.RunnerProcessStartRequest,
+) (agentruntime.RunnerProcessStartResult, error) {
+	return agentruntime.RunnerProcessStartResult{}, nil
+}
+
+func (facadeRunnerProcessClient) AttachProcess(
+	context.Context,
+	context.Context,
+	agentruntime.RunnerProcessAttachRequest,
+) (agentruntime.RunnerProcessStream, error) {
+	return nil, nil
 }
 
 type providerLaunchPreparerTestAdapter struct {

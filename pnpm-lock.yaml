@@ -50,6 +50,9 @@ importers:
       electron-updater:
         specifier: ^6.8.3
         version: 6.8.3
+      jose:
+        specifier: ^6.2.3
+        version: 6.2.3
       ws:
         specifier: ^8.21.0
         version: 8.21.0
@@ -60,6 +63,12 @@ importers:
       "@babel/core":
         specifier: ^7.29.0
         version: 7.29.0
+      "@electron/asar":
+        specifier: 3.4.1
+        version: 3.4.1
+      "@electron/fuses":
+        specifier: 1.8.0
+        version: 1.8.0
       "@tailwindcss/vite":
         specifier: ^4.1.8
         version: 4.3.0(vite@6.4.2(@types/node@24.12.4)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.0))
@@ -84,6 +93,9 @@ importers:
       "@tutti-os/rrt-plugin-vite":
         specifier: 0.0.6
         version: 0.0.6(vite@6.4.2(@types/node@24.12.4)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.0))
+      "@tutti-os/sandbox-assignment-contracts":
+        specifier: workspace:*
+        version: link:../../packages/sandbox/assignment-contracts
       "@tutti-os/ui-i18n-runtime":
         specifier: workspace:*
         version: link:../../packages/ui/i18n-runtime
@@ -141,6 +153,9 @@ importers:
       "@types/react-dom":
         specifier: ^19.1.5
         version: 19.2.3(@types/react@19.2.15)
+      "@types/ws":
+        specifier: ^8.18.1
+        version: 8.18.1
       "@types/yazl":
         specifier: ^3.3.1
         version: 3.3.1
@@ -452,6 +467,18 @@ importers:
         specifier: ^5.8.3
         version: 5.9.3
 
+  packages/clients/event-stream-core:
+    devDependencies:
+      "@tutti-os/config-tsconfig":
+        specifier: workspace:*
+        version: link:../../configs/tsconfig
+      "@types/node":
+        specifier: ^24.0.1
+        version: 24.12.4
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+
   packages/clients/tuttid-ts:
     dependencies:
       "@tutti-os/event-protocol":
@@ -459,7 +486,7 @@ importers:
         version: link:../../events/protocol
       "@tutti-os/event-stream-core":
         specifier: workspace:*
-        version: link:../../events/stream-core
+        version: link:../event-stream-core
     devDependencies:
       "@types/node":
         specifier: ^24.0.1
@@ -484,7 +511,7 @@ importers:
         specifier: ^5.8.3
         version: 5.9.3
 
-  packages/events/stream-core:
+  packages/sandbox/assignment-contracts:
     devDependencies:
       "@tutti-os/config-tsconfig":
         specifier: workspace:*
@@ -492,6 +519,9 @@ importers:
       "@types/node":
         specifier: ^24.0.1
         version: 24.12.4
+      tsup:
+        specifier: 8.5.1
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.15)(tsx@4.22.3)(typescript@5.9.3)(yaml@2.9.0)
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
@@ -845,9 +875,18 @@ importers:
       "@types/react":
         specifier: ^19.1.6
         version: 19.2.15
+      "@types/react-dom":
+        specifier: ^19.1.5
+        version: 19.2.3(@types/react@19.2.15)
       react:
         specifier: ^19.1.0
         version: 19.2.6
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.2.6(react@19.2.6)
+      tsx:
+        specifier: ^4.22.3
+        version: 4.22.3
       typescript:
         specifier: ^5.8.3
         version: 5.9.3

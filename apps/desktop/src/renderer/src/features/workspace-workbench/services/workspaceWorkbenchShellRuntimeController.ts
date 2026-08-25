@@ -178,6 +178,7 @@ export function createWorkspaceWorkbenchShellRuntimeController(input: {
     input: input.hostInput
   });
   const listeners = new Set<() => void>();
+  let disposed = false;
   let snapshot = createSnapshot({
     closeDialog,
     hostInput,
@@ -210,7 +211,15 @@ export function createWorkspaceWorkbenchShellRuntimeController(input: {
       requestConfirmation: closeDialog.requestConfirmation
     },
     dispose: () => {
-      closeDialog.dispose();
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      try {
+        hostInput.dispose?.();
+      } finally {
+        closeDialog.dispose();
+      }
     },
     getSnapshot: () => snapshot,
     missionControl: {
@@ -232,12 +241,19 @@ export function createWorkspaceWorkbenchShellRuntimeController(input: {
       };
     },
     updateHostInput: (nextInput) => {
+      const previousHostInput = hostInput;
       const nextHostInput = createHostInput({
         closeDialog,
         input: nextInput
       });
       const hostInputChanged = hostInput !== nextHostInput;
       hostInput = nextHostInput;
+      if (
+        previousHostInput.dispose &&
+        previousHostInput.dispose !== nextHostInput.dispose
+      ) {
+        previousHostInput.dispose();
+      }
       windowCloseRequestController.update({
         confirmCloseGuard: closeDialog.requestConfirmation,
         hostInput,

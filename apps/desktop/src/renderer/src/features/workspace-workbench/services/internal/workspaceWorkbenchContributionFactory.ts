@@ -38,10 +38,15 @@ import type {
   WorkspaceWorkbenchDesktopI18nRuntime
 } from "@shared/i18n";
 import type {
+  DesktopRuntimeMode,
+  RemoteDesktopCapability
+} from "@shared/contracts/runtime";
+import type {
   WorkspaceWorkbenchBodyRendererContext,
   WorkspaceWorkbenchCapabilitySettingsTarget
 } from "../workspaceWorkbenchHostService.interface";
 import type { WorkspaceBrowserService } from "./workspaceBrowserService.ts";
+import type { WorkspaceWorkbenchRemoteContributionCapability } from "../workspaceWorkbenchRuntimeAccess.ts";
 
 export interface DesktopWorkbenchContributionContext {
   appI18n: I18nRuntime<string>;
@@ -94,14 +99,23 @@ export interface DesktopWorkbenchContributionContext {
     context: WorkspaceWorkbenchBodyRendererContext
   ) => ReactNode;
   richTextAtService: IDesktopRichTextAtService;
+  remoteCapabilities: readonly RemoteDesktopCapability[];
   runtimeApi: DesktopRuntimeApi;
+  runtimeMode: DesktopRuntimeMode;
   workspaceId: string;
+}
+
+export interface DesktopWorkbenchContribution extends WorkbenchContribution {
+  /** Releases renderer-owned resources when this contribution leaves its host. */
+  dispose?(): void;
 }
 
 export interface DesktopWorkbenchContributionFactory {
   create(
     context: DesktopWorkbenchContributionContext
-  ): WorkbenchContribution | null;
+  ): DesktopWorkbenchContribution | null;
   id: string;
   order: number;
+  /** `null` makes the contribution Local-only; remote projection fails closed. */
+  requiredRemoteCapability: WorkspaceWorkbenchRemoteContributionCapability | null;
 }

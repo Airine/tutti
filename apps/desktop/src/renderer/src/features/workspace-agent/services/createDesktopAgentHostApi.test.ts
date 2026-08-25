@@ -536,6 +536,112 @@ test("desktop agent host api reuses desktop host file operations", async () => {
   ]);
 });
 
+test("desktop agent host api reads assignment files remotely and blocks local exports", async () => {
+  const previewPaths: string[] = [];
+  const localCalls: string[] = [];
+  const api = createAgentHostApi({
+    hostFilesApi: createHostFilesApi({
+      async copyImageToClipboard() {
+        localCalls.push("copyImageToClipboard");
+      },
+      async readLocalFileText() {
+        localCalls.push("readLocalFileText");
+        throw new Error("remote mode must not read local files");
+      },
+      async readPreviewFile() {
+        localCalls.push("readPreviewFile");
+        throw new Error("remote mode must not read previews locally");
+      },
+      async selectDirectory() {
+        localCalls.push("selectDirectory");
+        return "/tmp";
+      },
+      async selectUploadFiles() {
+        localCalls.push("selectUploadFiles");
+        return ["/tmp/export.txt"];
+      }
+    }),
+    remoteCapabilities: ["files"],
+    runtimeApi: createRemoteRuntimeApi(),
+    runtimeMode: "remote",
+    tuttidClient: createTuttidClient({
+      async readWorkspaceFilePreview(requestWorkspaceId, path) {
+        assert.equal(requestWorkspaceId, workspaceId);
+        previewPaths.push(path);
+        return {
+          bytesBase64: "aGVsbG8=",
+          name: "file.txt",
+          path,
+          root: "/workspace",
+          sizeBytes: 5,
+          workspaceId: requestWorkspaceId
+        };
+      }
+    })
+  });
+
+  assert.deepEqual(
+    await api.filesystem.readFileText({ uri: "file:///workspace/file.txt" }),
+    {
+      content: "hello",
+      name: "file.txt",
+      path: "/workspace/file.txt"
+    }
+  );
+  assert.deepEqual(
+    await api.workspace.readFile({ path: "/workspace/file.txt" }),
+    {
+      bytes: new TextEncoder().encode("hello"),
+      content: "hello",
+      path: "/workspace/file.txt"
+    }
+  );
+  await api.clipboard.writeImage?.({ data: "cG5n", mimeType: "image/png" });
+  await api.clipboard.writeText("blocked");
+  await api.workspace.copyPath?.({ path: "/workspace/file.txt" });
+  assert.equal(await api.workspace.selectDirectory(), null);
+  assert.deepEqual(await api.workspace.selectFiles(), []);
+  assert.equal("userProjects" in api, false);
+
+  assert.deepEqual(previewPaths, [
+    "/workspace/file.txt",
+    "/workspace/file.txt"
+  ]);
+  assert.deepEqual(localCalls, []);
+});
+
+test("desktop agent host api projects remote file and git capabilities", async () => {
+  let fileReads = 0;
+  const denied = createAgentHostApi({
+    remoteCapabilities: ["agent"],
+    runtimeApi: createRemoteRuntimeApi(),
+    runtimeMode: "remote",
+    tuttidClient: createTuttidClient({
+      async readWorkspaceFilePreview() {
+        fileReads += 1;
+        throw new Error("must not reach the Gateway");
+      }
+    })
+  });
+
+  assert.equal(denied.workspace.applyGitPatch, undefined);
+  assert.equal(denied.workspace.resolveGitPatchSupport, undefined);
+  await assert.rejects(
+    denied.workspace.readFile({ path: "/workspace/file.txt" }),
+    (error: unknown) =>
+      error instanceof DOMException && error.name === "NotAllowedError"
+  );
+  assert.equal(fileReads, 0);
+
+  const allowed = createAgentHostApi({
+    remoteCapabilities: ["files", "git"],
+    runtimeApi: createRemoteRuntimeApi(),
+    runtimeMode: "remote"
+  });
+  assert.equal(typeof allowed.workspace.applyGitPatch, "function");
+  assert.equal(typeof allowed.workspace.resolveGitPatchSupport, "function");
+});
+
 test("workspace agent read-state write recovers from corrupt localStorage", async () => {
   const storage = new Map<string, string>();
   const localStorageMock: Storage = {
@@ -708,7 +814,8 @@ function createRuntimeApi(): DesktopRuntimeApi {
     async getBackendConfig() {
       return {
         accessToken: "token-1",
-        baseUrl: "http://127.0.0.1:4000"
+        baseUrl: "http://127.0.0.1:4000",
+        mode: "local"
       };
     },
     async getBusinessEventStreamUrl() {
@@ -726,6 +833,25 @@ function createRuntimeApi(): DesktopRuntimeApi {
     },
     async logTerminalDiagnostic(_payload: DesktopTerminalDiagnosticPayload) {},
     async logRendererDiagnostic() {}
+  };
+}
+
+function createRemoteRuntimeApi(): DesktopRuntimeApi {
+  return {
+    ...createRuntimeApi(),
+    async getBackendConfig() {
+      return {
+        apiBaseUrl: "https://sandbox.example.test/api/",
+        assignmentId: workspaceId,
+        capabilities: ["agent", "files"],
+        minimumClientVersion: "1.0.0",
+        mode: "remote",
+        previewBaseUrl: "https://preview.example.test/",
+        schemaVersion: 1,
+        watermarkText: "Intern - assignment-1",
+        wsTicketUrl: "https://sandbox.example.test/ws-ticket"
+      };
+    }
   };
 }
 

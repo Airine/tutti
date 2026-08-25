@@ -6,7 +6,7 @@ import {
   readdirSync,
   rmSync
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -39,20 +39,29 @@ function copyNodeModules(resourcesDir, bundleName) {
   mkdirSync(dirname(destination), { recursive: true });
   cpSync(source, destination, { recursive: true, dereference: true });
   rmSync(join(destination, ".bin"), { recursive: true, force: true });
-  removeSymlinks(destination);
+  removeNonRuntimeFiles(destination);
   log(`copied ${bundleName} node_modules to ${destination}`);
 }
 
-function removeSymlinks(root) {
+export function isVendoredNodeResourceExcluded(path) {
+  const name = basename(path);
+  return (
+    name.startsWith(".env") ||
+    name.endsWith(".map") ||
+    /\.(?:spec|test)(?:\.|$)/u.test(name)
+  );
+}
+
+function removeNonRuntimeFiles(root) {
   for (const entry of readdirSync(root)) {
     const path = join(root, entry);
     const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) {
+    if (stat.isSymbolicLink() || isVendoredNodeResourceExcluded(path)) {
       rmSync(path, { force: true });
       continue;
     }
     if (stat.isDirectory()) {
-      removeSymlinks(path);
+      removeNonRuntimeFiles(path);
     }
   }
 }

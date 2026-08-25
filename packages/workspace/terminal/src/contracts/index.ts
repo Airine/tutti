@@ -43,6 +43,11 @@ export interface TerminalTransportSnapshotInput {
 }
 
 export interface TerminalSnapshot {
+  /**
+   * Authoritative terminal output bytes when the transport can preserve them.
+   * `data` remains available for string-only transports and output transforms.
+   */
+  bytes?: Uint8Array;
   data: string;
   fromSeq?: number;
   toSeq?: number;
@@ -51,9 +56,19 @@ export interface TerminalSnapshot {
 }
 
 export interface TerminalDataEvent {
+  /** Authoritative output bytes. Consumers must prefer this over `data`. */
+  bytes?: Uint8Array;
   data: string;
   seq?: number;
   sessionId: string;
+}
+
+export interface TerminalOutputChunk {
+  /** Authoritative bytes for this exact transport frame, when available. */
+  bytes?: Uint8Array;
+  /** UTF-8 projection retained for string-only consumers and transforms. */
+  data: string;
+  ordinal: number;
 }
 
 export interface TerminalExitEvent {

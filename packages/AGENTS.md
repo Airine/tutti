@@ -21,8 +21,11 @@ If you are editing `packages/ui/*`, also read [packages/ui/AGENTS.md](ui/AGENTS.
 
 ## Package groups
 
-- `clients/*`: shared domain-specific clients
+- `clients/*`: shared domain-specific clients and explicitly client-side
+  transport runtimes
 - `events/*`: shared schema-first business event protocol contracts and generated transport metadata
+- `execution/*`: protocol-neutral process and PTY execution contracts shared across domain runtimes
+- `sandbox/*`: public enterprise sandbox metadata contracts; private control-plane implementation stays out of this repository
 - `browser/*`: reusable browser/workbench node mechanics for desktop hosts
 - `configs/*`: shared TypeScript and formatting config
 - `ui/*`: shared frontend-foundation packages
@@ -33,8 +36,12 @@ If you are editing `packages/ui/*`, also read [packages/ui/AGENTS.md](ui/AGENTS.
 
 - name packages by responsibility, not by audience
 - avoid vague names such as `shared`, `common`, `utils`, or `client-sdk`
-- keep `clients/*` focused on domain-specific access patterns
+- keep `clients/*` focused on domain-specific access patterns and narrow
+  client-side transport runtimes; concrete product credentials, endpoint
+  policy, and business workflows stay in their owning service or host
 - keep `events/*` focused on repository-owned business event protocol contracts, topic catalogs, generated validators, and transport metadata rather than socket lifecycle or daemon business workflows
+- keep `execution/*` focused on scope-aware process/PTY contracts and lifecycle semantics; local OS execution, runner transports, assignment policy, and Git/provider workflows stay in their owners
+- keep `sandbox/*` focused on portable assignment metadata, lifecycle, policy, and audit-correlation contracts; do not add private Gateway/control-plane services, runner transports, credentials, platform adapters, or deployment-specific authorization logic
 - keep `browser/*` focused on browser mechanics, workbench node integration, bridge shape, Electron webview guest management, and package-local i18n defaults; host product globals, backend-token access, preview proxy behavior, and business bridge methods stay in host adapters
 - keep `ui/*` focused on shared frontend-foundation concerns such as tokens, icons, styles, primitives, and host-agnostic i18n runtime support
 - keep `workbench/*` focused on snapshot compatibility and workbench interaction mechanics, not product-specific node UI or app workflows

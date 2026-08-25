@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkspaceLinkAction } from "@contexts/workspace/presentation/renderer/actions/workspaceLinkActions";
-import { runDesktopAgentGUILinkAction } from "./desktopAgentGUILinkActions.ts";
+import {
+  isDesktopAgentGUILinkActionEnabled,
+  runDesktopAgentGUILinkAction
+} from "./desktopAgentGUILinkActions.ts";
+
+const localRuntimeAccess = {
+  remoteCapabilities: [],
+  runtimeMode: "local"
+} as const;
 
 test("desktop agent gui link actions launch workspace files with resolved action path", async () => {
   const launchedFiles: unknown[] = [];
@@ -14,6 +22,7 @@ test("desktop agent gui link actions launch workspace files with resolved action
   };
 
   const handled = await runDesktopAgentGUILinkAction(action, {
+    ...localRuntimeAccess,
     homeDirectory: "/Users/local",
     launchAgentGui: failLaunchAgentGui,
     launchWorkspaceIssueManager: failLaunchWorkspaceIssueManager,
@@ -49,6 +58,7 @@ test("desktop agent gui project menu opens the project folder path in workspace 
   };
 
   const handled = await runDesktopAgentGUILinkAction(action, {
+    ...localRuntimeAccess,
     homeDirectory: "/Users/local",
     launchAgentGui: failLaunchAgentGui,
     launchWorkspaceIssueManager: failLaunchWorkspaceIssueManager,
@@ -83,6 +93,7 @@ test("desktop agent gui link actions reveal local asset previews in workspace fi
       type: "open-local-asset-preview"
     },
     {
+      ...localRuntimeAccess,
       homeDirectory: "/Users/local",
       launchAgentGui: failLaunchAgentGui,
       launchWorkspaceIssueManager: failLaunchWorkspaceIssueManager,
@@ -116,6 +127,7 @@ test("desktop agent gui link actions open urls through the workspace browser", a
       url: "https://example.com"
     },
     {
+      ...localRuntimeAccess,
       launchAgentGui: failLaunchAgentGui,
       launchWorkspaceIssueManager: failLaunchWorkspaceIssueManager,
       launchWorkspaceFiles: failLaunchWorkspaceFiles,
@@ -150,6 +162,7 @@ test("desktop agent gui link actions launch agent sessions in the same workspace
       workspaceId: "workspace-1"
     },
     {
+      ...localRuntimeAccess,
       launchAgentGui(input) {
         launchedSessions.push(input);
         return true;
@@ -187,6 +200,7 @@ test("desktop agent gui link actions launch workspace issue manager in the same 
       workspaceId: "workspace-1"
     },
     {
+      ...localRuntimeAccess,
       launchAgentGui: failLaunchAgentGui,
       launchWorkspaceIssueManager(input) {
         launchedIssues.push(input);
@@ -223,6 +237,7 @@ test("desktop agent gui link actions launch workspace apps in the same workspace
       workspaceId: "workspace-1"
     },
     {
+      ...localRuntimeAccess,
       launchAgentGui: failLaunchAgentGui,
       launchWorkspaceApp(input) {
         launchedApps.push(input);
@@ -255,6 +270,7 @@ test("desktop agent gui link actions route issue-manager app mentions to issue m
       workspaceId: "workspace-1"
     },
     {
+      ...localRuntimeAccess,
       launchAgentGui: failLaunchAgentGui,
       launchWorkspaceApp: failLaunchWorkspaceApp,
       launchWorkspaceIssueManager(input) {
@@ -273,6 +289,77 @@ test("desktop agent gui link actions route issue-manager app mentions to issue m
       workspaceId: "workspace-1"
     }
   ]);
+});
+
+test("desktop agent gui link actions project remote capabilities without Local feature fallbacks", () => {
+  const remote = (remoteCapabilities: readonly ("agent" | "files")[]) => ({
+    remoteCapabilities,
+    runtimeMode: "remote" as const
+  });
+
+  assert.equal(
+    isDesktopAgentGUILinkActionEnabled(
+      {
+        directoryPath: "/workspace/project",
+        path: "/workspace/project/a.md",
+        source: "agent-markdown",
+        type: "open-workspace-file",
+        workspaceRoot: "/workspace/project"
+      },
+      remote(["files"])
+    ),
+    true
+  );
+  assert.equal(
+    isDesktopAgentGUILinkActionEnabled(
+      {
+        directoryPath: "/workspace/project",
+        path: "/workspace/project/a.md",
+        source: "agent-markdown",
+        type: "open-workspace-file",
+        workspaceRoot: "/workspace/project"
+      },
+      remote([])
+    ),
+    false
+  );
+  assert.equal(
+    isDesktopAgentGUILinkActionEnabled(
+      {
+        agentSessionId: "session-1",
+        source: "agent-markdown",
+        type: "open-agent-session",
+        workspaceId: "workspace-1"
+      },
+      remote(["agent"])
+    ),
+    true
+  );
+
+  for (const action of [
+    {
+      source: "agent-markdown",
+      type: "open-url",
+      url: "https://example.com"
+    },
+    {
+      issueId: "issue-1",
+      source: "agent-markdown",
+      type: "open-workspace-issue",
+      workspaceId: "workspace-1"
+    },
+    {
+      appId: "group-chat",
+      source: "agent-markdown",
+      type: "open-workspace-app",
+      workspaceId: "workspace-1"
+    }
+  ] satisfies WorkspaceLinkAction[]) {
+    assert.equal(
+      isDesktopAgentGUILinkActionEnabled(action, remote(["agent", "files"])),
+      false
+    );
+  }
 });
 
 function failLaunchAgentGui(): never {

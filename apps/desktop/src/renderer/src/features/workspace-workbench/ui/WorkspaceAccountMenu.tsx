@@ -17,6 +17,7 @@ import { cn } from "@renderer/lib/format";
 import { useAccountService } from "./useAccountService";
 import { useWorkspaceSettingsService } from "./useWorkspaceSettingsService";
 import { useWorkspaceWorkbenchHostService } from "./useWorkspaceWorkbenchHostService";
+import { isWorkspaceWorkbenchLocalFeatureEnabled } from "../services/workspaceWorkbenchRuntimeAccess.ts";
 
 const PLAN_ICON_SOURCES = {
   free: new URL("../../../assets/account-plans/star-free.png", import.meta.url)
@@ -43,8 +44,14 @@ const registrationCreditsToastAutoDismissMs = 120_000;
 
 export function WorkspaceAccountMenu() {
   const { state: workspaceSettingsState } = useWorkspaceSettingsService();
+  const workbenchHostService = useWorkspaceWorkbenchHostService();
 
-  if (workspaceSettingsState.tuttiAgentSwitchEnabled !== true) {
+  if (
+    !isWorkspaceWorkbenchLocalFeatureEnabled(
+      workbenchHostService.getRuntimeAccess()
+    ) ||
+    workspaceSettingsState.tuttiAgentSwitchEnabled !== true
+  ) {
     return null;
   }
 

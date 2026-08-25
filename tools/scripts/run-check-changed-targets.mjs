@@ -5,6 +5,7 @@ const GO_MODULE_ROOTS = [
   "apps/cli",
   "packages/agent/daemon",
   "packages/appcli/core",
+  "packages/execution/backend",
   "packages/workbench/service",
   "packages/workspace/files",
   "services/tuttid"
@@ -96,7 +97,7 @@ export function buildGoLintLane({
     command: [
       "bash",
       "-lc",
-      `cd ${shellQuote(moduleRoot)} && golangci-lint run --config ${shellQuote(golangciConfigPath)} ${targetList}`
+      `cd ${shellQuote(moduleRoot)} && golangci-lint run --allow-parallel-runners --config ${shellQuote(golangciConfigPath)} ${targetList}`
     ]
   };
 }

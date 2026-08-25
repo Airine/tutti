@@ -30,6 +30,59 @@ Repository entrypoints:
 
 `pnpm check:full` remains the full local and CI validation command and includes linting and typechecking.
 
+`pnpm test:tools` also guards the public Enterprise Docker protocol
+simulations. It parses the Compose dependency graph, syntax-checks every
+simulation module, requires every published fixture port to remain
+loopback-only, starts the zero-dependency OIDC fixture on an ephemeral
+loopback port, and proves S256 PKCE rejection/acceptance, ES256 signatures,
+ID-token access-token binding, and refresh-token rotation. It also starts the
+Git broker without Docker and proves that authentication, fixed-assignment,
+fixed sandbox-branch, and query validation happen before repository side
+effects, while raw Git failures are suppressed. The test then performs a real
+local Git Smart HTTP clone and fast-forward sandbox push and proves protected
+main, deletion/non-fast-forward policy, wrong-token, and foreign-assignment
+operations fail; this is local `git http-backend` fixture evidence, not GitLab
+or a deployed broker. The isolated Gateway test also performs raw HTTP Upgrade
+handshakes to prove that malformed handshakes and assignment/route mismatch do
+not consume a ticket. A real Node WebSocket client consumes the exact
+assignment/route-bound synthetic ready frame for both event and terminal
+routes, observes a normal close, and proves successful consumption rejects
+replay. The runner
+test proves that wrong authentication, assignment, and request shape fail
+before its Docker seam; structural assertions keep the child image
+digest-pinned and its network/capability/write/resource flags closed, while an
+injected fake Docker executable proves start/stop/retry uses exactly one `run`
+and one `kill` and retains an exited generation tombstone. The
+Gateway/LLM-proxy test exchanges a short HMAC fixture token, checks signature
+canonicalization, assignment and expiry, denies a non-allowlisted model,
+exercises synthetic Responses/Messages SSE, and proves a prompt canary does not
+return in stream or process output. This is fixture evidence only; its single
+synthetic ready frame must not be reported as a deployed WebSocket stream,
+upstream frame proxy, shared Gateway replay store, real
+New API/token exchange, real Docker execution, runner isolation, GitLab, VM, or
+production identity acceptance.
+
+The same tool lane runs the zero-network New API dual-protocol contract tests.
+Those tests exercise bounded LF/CRLF SSE framing, OpenAI Responses and
+Anthropic Messages text/tool event shapes, abort-after-delta behavior, exact
+model-denial status, request-ID sanitization, stdin-only credential parsing,
+and evidence redaction with injected `fetch` responses. They protect the
+public harness implementation; only an explicit `pnpm contract:new-api` run
+against the company endpoint is live compatibility evidence, and even that is
+not LLM-proxy, credential-exchange, provider-cancellation, or retained-audit
+record evidence.
+
+`pnpm test:tools` also parses the public VDI PoC Compose files, checks the fixed
+Kasm rootless-DinD tag/digest and explicit privileged/loopback/no-host-socket shape,
+syntax-checks startup/probe scripts, and validates AppImage path/ELF/regular-file
+selection, bounded CLI arguments, generated-password handling, and the
+registry-free inner Compose fixture. The lane also rejects unknown or free-form
+manual-acceptance fields and checks that a passing reviewer record is bound to
+one successful automated-summary hash. These are zero-runtime structural
+tests: they do not download/build Kasm, run Electron/rootless Docker, observe
+manual exercises, or prove VM destruction, and must not be reported as Phase 1
+acceptance without a real isolated-VM run.
+
 Validation runners that spawn nested pnpm commands should read the root
 `packageManager` field and invoke that pinned version through Corepack. Do not
 let runner-spawned lanes resolve a bare `pnpm` from `PATH`, because local
@@ -43,6 +96,12 @@ The current baseline includes:
 
 - Oxlint correctness checks
 - `noUncheckedIndexedAccess` in the shared TypeScript base config
+
+Oxlint's `no-control-regex` rejects regular expressions containing ASCII
+control-character ranges even when the pattern spells them with Unicode
+escapes. For bounded header, token, or protocol-field validation, iterate the
+string's code points and reject `<= 0x1f` and `0x7f` instead of disabling the
+rule or hiding the same range in another regular expression.
 
 Generated TypeScript is not linted by the human-authored TypeScript rule set. Generated output should be controlled through its generator and generation checks instead of hand-edited to satisfy repository lint style.
 
@@ -82,11 +141,21 @@ typecheck runs fast without committing cache files.
 
 The root `pnpm typecheck` command uses a compact runner that executes package
 typechecks concurrently, prints only a short summary on success, and stores
-package logs under `.tmp/typecheck-runs`.
+package logs under `.tmp/typecheck-runs`. Package discovery reflects the
+current worktree rather than only the Git index: non-ignored untracked package
+manifests are included, while tracked manifests already removed from the
+worktree are skipped. `pnpm check:changed` uses the same discovery seam when it
+maps changed files to package test lanes. This keeps pre-staging package moves
+and additions from reading stale paths or silently omitting new packages.
 
 TypeScript package `tsconfig.json` files must not use `baseUrl`; use explicit relative `paths` entries when aliases are needed so the configuration stays compatible with native TypeScript.
 
 The repository-specific UI boundary policy remains in `pnpm check:ui-boundaries`.
+It scans source trees, not generated desktop packages: directory basenames
+`out`, `out-enterprise`, `dist`, `dist-enterprise`, and
+`dist-enterprise-signed` are excluded. Add a new generated output root here and
+in the scanner together; never suppress a source directory merely because it
+contains generated-looking assets.
 
 Renderer feature implementation boundaries are checked by `pnpm check:renderer-boundaries`.
 That check also enforces the Workbench-specific rule that
@@ -162,15 +231,18 @@ the following in the same change:
 Go linting uses `golangci-lint` across the repository's current Go modules.
 The current root entrypoint runs the linter from:
 
+- `packages/agent/daemon`
 - `packages/appcli/core`
+- `packages/execution/backend`
 - `packages/workspace/files`
 - `packages/workbench/service`
 - `services/tuttid`
 
 The shared lint configuration currently lives in `services/tuttid/.golangci.yml`.
 
-The shared agent daemon runtime under `packages/agent/daemon` is still linted
-by `pnpm lint:go`.
+The shared agent daemon runtime under `packages/agent/daemon` and the public
+execution contract under `packages/execution/backend` are linted and tested by
+the root `pnpm lint:go`, `pnpm test:go`, and `pnpm check:full` entrypoints.
 During the migration, selected historical files carry file-local
 `revive:disable:file-length-limit` comments. New tutti-owned daemon
 service/API code should stay outside those exceptions and must continue to
@@ -180,6 +252,21 @@ Changed-aware Go validation includes the nested `packages/agent/daemon` module.
 Codex app-server protocol changes should also run
 `pnpm check:codexproto-generated` when schema, generator, or generated protocol
 files are touched.
+
+Changed-aware validation starts independent Go-module lint lanes concurrently.
+Those invocations must pass golangci-lint's `--allow-parallel-runners` flag;
+without it, the tool's process-wide file lock makes otherwise valid parallel
+lanes fail before analysis starts. The root lint wrapper uses the same flag so
+it can coexist with another repository validation run without lock collisions.
+
+The root Go lint and test entrypoints both refresh the embedded onboarding app
+before starting their Go consumers, and `pnpm check:full` runs those entrypoints
+concurrently. Built-in app generators must therefore serialize shared build
+scratch work, create archive staging files outside every `go:embed` source
+tree, and publish the final artifact with a same-filesystem atomic rename. A
+temporary archive under `services/tuttid/builtin-apps/generated/**` is invalid:
+a concurrent Go process can enumerate that path and then fail when the
+generator renames or removes it before the compiler opens it.
 
 Local runs expect a `golangci-lint` binary on `PATH`. The repository pins the CI version through `services/tuttid/.golangci-lint-version`.
 

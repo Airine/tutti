@@ -138,7 +138,9 @@ is deleted. Provider-specific homes, generated skills, and cleanup manifests
 live under the matching run directory. Codex sessions use `codex-home` and
 receive it through `CODEX_HOME`; Tutti Agent sessions use `tutti-agent-home`
 and receive it through `TUTTI_AGENT_HOME`. `agent/attachments` stores persisted
-prompt attachments by agent session.
+prompt attachments by agent session. Attachment reads must validate the owning
+workspace/session pair through daemon state before opening this session-scoped
+path, but that ownership check must not resume or reconcile the runtime.
 
 Filesystem paths under `<state-dir>` must not expose `workspaceId` as a
 directory segment. Workspace ownership belongs in the SQLite database and
@@ -163,6 +165,36 @@ Tutti provider startup.
 ## Current Usage
 
 - `tuttid` SQLite database defaults to `<state-dir>/tuttid.db`
+- fixed-assignment daemon editions keep bounded terminal runtime/replay recovery
+  rows in that SQLite database; the desktop never mirrors those rows locally,
+  and the private opaque runner PTY ID must not enter logs, crash metadata, or
+  HTTP/client state. Recovery prunes expired ended rows before loading replay
+  chunks, while a terminal persistence failure closes the terminal subsystem
+  rather than serving state that diverges from these rows. Fixed-assignment
+  startup rejects a database containing terminal rows for another workspace,
+  and mutation timestamps use a logical maximum rather than wall-clock order as
+  CAS authority
+- fixed-assignment daemon editions also keep a minimal Agent runner-process
+  lifecycle journal in `workspace_agent_runner_processes`. A `reserved` row is
+  committed before runner start, an `active` row binds the exact opaque process
+  ID, authoritative cursors are checkpointed before frame delivery, and only a
+  persisted explicit exit removes the row. The table stores assignment/session/
+  provider/launch/process identity, state, cursor, and timestamps only: command,
+  environment, cwd, prompt, output, raw errors, and credentials are forbidden.
+  A matching launch retry preserves the first reservation timestamp; start
+  errors or malformed results retain the row because they are not authoritative
+  not-started proof. Startup rejects foreign-workspace rows. When unresolved
+  rows exist, an optional settler on the same package-owned runner client must
+  atomically fence and reap each launch generation before the store deletes the
+  complete old row with an exact-field CAS. A final ownership/empty-table read
+  runs before Agent runtime/API exposure. Missing capability, timeout, ambiguous
+  acknowledgement, CAS conflict, or a concurrently changed/new row preserves
+  quarantine. Successful settlement permits only a fresh provider generation;
+  it never attaches or reconstructs the old provider protocol/active turn. The
+  final empty read is not a lifetime database lock: the RWO SQLite volume and
+  daemon must have one exclusive owner, and the private supervisor must prevent
+  a stale daemon from writing after handoff. The private runner must enforce the
+  owner fence and generation tombstone semantics
 - desktop-managed local development starts `tuttid` with `TUTTI_ENV=development`
 - packaged desktop builds start `tuttid` with `TUTTI_ENV=production`
 - path helpers reserve `<state-dir>/logs` and `<state-dir>/run` for daemon log, listener-info, and pid files
@@ -176,11 +208,80 @@ Tutti provider startup.
 - workspace apps receive `<state-dir>/app-toolchains` as the shared cache root
   for reusable app-managed binaries
 
+These paths describe Tutti Local. Enterprise Remote selects a discard-only
+desktop logger before authentication/runtime startup, disables renderer
+analytics to the assignment business API, and uses an assignment-hashed
+Electron session partition without the `persist:` prefix. Remote content must
+not be written under the Local state root. Remote preference initialization
+therefore skips Local update-channel migration markers and never lets those
+markers mutate assignment preferences; private enterprise crash/OS cache
+policy is validated in its signed distribution and runbook.
+
+The intentional exception is the enterprise OIDC refresh credential. Electron
+main resolves the final `app.getPath("userData")` lazily on first store access,
+pins that resolved store for the authentication lifetime, and stores only
+platform-encrypted ciphertext at:
+
+```text
+<electron-user-data>/
+  enterprise-credentials/
+    <sha256-credential-key>.credential
+```
+
+The directory and file require `0700` and `0600` modes and the current owner
+where POSIX metadata applies. Reads reject linked, multiply linked,
+non-regular, wrong-owner, wide-mode, changed-identity, empty, or oversized
+objects before decryption. The encrypted bytes, canonical Base64 disk form, and
+decrypted plaintext have separate limits; the file is read through a bounded
+handle rather than unbounded `readFile`. Writes validate every limit, write and
+sync a `0600` exclusive temporary handle, atomically rename it, and sync the
+directory on POSIX without a post-rename path-based `chmod`. The filename does
+not reveal the credential key. V2 derives the logical storage key from a
+domain-separated hash of the normalized issuer, client ID, token and revocation
+endpoints, and product credential namespace. The ciphertext decrypts to a
+reserved-magic, canonical V2 envelope containing
+`{ contextHash, refreshCredential, subject, version }`; its decrypted size and
+exact schema are checked before any refresh or revocation request. V1, future,
+malformed, copied, or otherwise unbound state is deleted locally without being
+sent to the current identity provider, then interactive reauthentication is
+required. The V2 magic contains an ASCII newline so an older V1 reader also
+refuses to interpret the entire structured envelope as an opaque token. The
+Electron file persistence treats `enterprise-credentials` as a single-product
+OIDC namespace and removes other hashed credential files before loading or
+saving the active context, so a configuration change does not leave a locally
+restorable old-context ciphertext. The access token,
+authorization code, PKCE verifier, nonce, unencrypted refresh credential, and
+unencrypted subject binding must never be written there.
+Callers cannot override this directory; an enterprise product changes it only
+through its normal Electron product/user-data identity before authentication
+prepares.
+
+The enterprise token client must expose a matching credential context and a
+real revocation endpoint; refresh persistence is refused when token-family
+revocation is unavailable. The IdP remains responsible for refresh rotation,
+reuse detection, logout/offboarding family revocation, and rejecting a restored
+ciphertext snapshot after successful revocation. A V2 rollout must enforce the
+minimum client version before accepting credentials so an old client cannot
+write V1 state again.
+
+On Linux, enterprise authentication additionally requires Electron to report
+`gnome_libsecret`, `kwallet`, `kwallet5`, or `kwallet6`; `basic_text`,
+`unknown`, a missing backend API, or unavailable encryption fails before the
+browser opens. This protects the synthetic-data VDI PoC from silently using
+Electron's hardcoded plaintext-password fallback. It does not promote Linux VDI
+to the production macOS/Windows client or replace packaged Keychain/DPAPI and
+Windows DACL/reparse-point verification.
+
 ## Validation
 
 The repository includes a transport smoke test:
 
 - `pnpm smoke:desktop-transport`
+
+The real Electron platform-encryption smoke is opt-in because it depends on an
+available OS Keychain/DPAPI backend:
+
+- `pnpm --filter @tutti-os/desktop test:enterprise-safe-storage-smoke`
 
 Use it after changing local transport, listener setup, or state path derivation.
 

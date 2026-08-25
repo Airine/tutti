@@ -61,17 +61,20 @@ type standardACPConfig struct {
 }
 
 type standardACPAdapter struct {
-	config         standardACPConfig
-	transport      ProcessTransport
-	host           HostMetadata
-	preparer       ProviderLaunchPreparer
-	mu             sync.Mutex
-	sessions       map[string]*standardACPSession
-	commandSink    CommandSnapshotSink
-	eventSink      SessionEventSink
-	configSink     ConfigOptionsUpdateSink
-	lifecycleMu    sync.Mutex
-	lifecycleLocks map[string]*standardACPSessionLock
+	config    standardACPConfig
+	transport ProcessTransport
+	host      HostMetadata
+	preparer  ProviderLaunchPreparer
+	// hostRuntimeDiscoveryDisabled prevents resolver-required editions from
+	// reading the daemon host's environment, HOME, or provider config files.
+	hostRuntimeDiscoveryDisabled bool
+	mu                           sync.Mutex
+	sessions                     map[string]*standardACPSession
+	commandSink                  CommandSnapshotSink
+	eventSink                    SessionEventSink
+	configSink                   ConfigOptionsUpdateSink
+	lifecycleMu                  sync.Mutex
+	lifecycleLocks               map[string]*standardACPSessionLock
 }
 
 type standardACPSession struct {
@@ -127,7 +130,7 @@ func (a *standardACPAdapter) applyProviderSessionMeta(params map[string]any, ses
 	case ProviderOpenClaw:
 		mergeACPParamsMeta(params, map[string]any{"sessionKey": openclawGatewayChatSessionKey(session, a.host)})
 	case ProviderClaudeCode:
-		meta, err := buildClaudeCodeSessionMeta(session)
+		meta, err := buildClaudeCodeSessionMeta(session, !a.hostRuntimeDiscoveryDisabled)
 		if err != nil {
 			phase := claudeProviderMetaLogPhase(err)
 			if phase == "plugin_dir" {
@@ -320,6 +323,13 @@ func (a *standardACPAdapter) SetProviderLaunchPreparer(preparer ProviderLaunchPr
 		return
 	}
 	a.preparer = preparer
+}
+
+func (a *standardACPAdapter) setHostRuntimeDiscoveryAllowed(allowed bool) {
+	if a == nil {
+		return
+	}
+	a.hostRuntimeDiscoveryDisabled = !allowed
 }
 
 func (a *standardACPAdapter) lockSessionLifecycle(agentSessionID string) func() {
@@ -668,18 +678,13 @@ func (a *standardACPAdapter) startInitializedClient(
 	if a == nil || a.transport == nil {
 		return nil, nil, errors.New("ACP process transport is unavailable")
 	}
-	command := append([]string(nil), a.config.command...)
 	env := append(a.config.env(session), session.Env...)
-	if a.config.commandResolver != nil {
-		resolved, err := a.config.commandResolver(ctx, a.config.provider)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(resolved.Command) > 0 {
-			command = append([]string(nil), resolved.Command...)
-		}
-		env = append(env, resolved.Env...)
+	resolved, err := resolveProviderCommand(ctx, a.config.commandResolver, a.config.provider, a.config.command)
+	if err != nil {
+		return nil, nil, err
 	}
+	command := resolved.Command
+	env = append(env, resolved.Env...)
 	if a.config.commandWithSettings != nil {
 		command = a.config.commandWithSettings(command, session)
 	}
@@ -824,16 +829,46 @@ func (a *standardACPAdapter) Exec(
 	if mentionRoutingApplied {
 		acpPromptContent = appendTuttiMentionRoutingPrompt(acpPromptContent, mentionRoutingSkills)
 	}
-	normalizer := newACPTurnNormalizer()
+	normalizer := newACPTurnNormalizer(!a.hostRuntimeDiscoveryDisabled)
+	// ACP notifications are dispatched by the client read loop while Call may
+	// return on the Exec goroutine (notably on cancellation). Keep the returned
+	// event snapshot and sink delivery in one serialized chain, and make the
+	// terminal outcome the last observable event for the turn.
+	var eventsMu sync.Mutex
 	var events []activityshared.Event
-	emitEvents := func(next []activityshared.Event) {
-		if len(next) == 0 {
-			return
-		}
+	turnClosed := false
+	emitLocked := func(next []activityshared.Event) {
 		events = append(events, next...)
 		if emit != nil {
 			emit(next)
 		}
+	}
+	emitEvents := func(next []activityshared.Event) {
+		if len(next) == 0 {
+			return
+		}
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		if turnClosed {
+			return
+		}
+		emitLocked(next)
+	}
+	emitTerminal := func(next []activityshared.Event) {
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		if turnClosed {
+			return
+		}
+		turnClosed = true
+		if len(next) > 0 {
+			emitLocked(next)
+		}
+	}
+	snapshotEvents := func() []activityshared.Event {
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		return append([]activityshared.Event(nil), events...)
 	}
 
 	startEvents := make([]activityshared.Event, 0, 3)
@@ -919,6 +954,7 @@ execLoop:
 			return nil
 		})
 		if err != nil {
+			emittedEvents := snapshotEvents()
 			slog.Warn("agent session ACP exec call failed",
 				"event", "agent_session.acp.exec.call_failed",
 				"provider", a.config.provider,
@@ -927,8 +963,8 @@ execLoop:
 				"agent_session_id", session.AgentSessionID,
 				"provider_session_id", session.ProviderSessionID,
 				"turn_id", turnID,
-				"emitted_event_count", len(events),
-				"emitted_event_type_counts", activityEventTypeCounts(events),
+				"emitted_event_count", len(emittedEvents),
+				"emitted_event_type_counts", activityEventTypeCounts(emittedEvents),
 				"error", err.Error(),
 			)
 			if errors.Is(err, context.Canceled) || errors.Is(err, errPermissionRequestCanceled) {
@@ -936,19 +972,20 @@ execLoop:
 				terminalEvents = append(terminalEvents, newTurnActivityEvent(session, EventTurnCanceled, turnID, SessionStatusCanceled, "", "", map[string]any{
 					"error": err.Error(),
 				}))
-				emitEvents(terminalEvents)
+				emitTerminal(terminalEvents)
 			} else {
 				terminalEvents := normalizer.FinishFailed(session, turnID)
 				terminalEvents = append(terminalEvents, newTurnActivityEvent(session, EventTurnFailed, turnID, SessionStatusFailed, "", "", map[string]any{
 					"error": err.Error(),
 				}))
-				emitEvents(terminalEvents)
+				emitTerminal(terminalEvents)
 			}
-			return events, nil
+			return snapshotEvents(), nil
 		}
 
 		stopReason := acpStopReason(result)
 		normalizer.ApplyAssistantFinalText(acpPromptResultAssistantText(result))
+		emittedEvents := snapshotEvents()
 		slog.Info("agent session ACP exec call completed",
 			"event", "agent_session.acp.exec.call_completed",
 			"provider", a.config.provider,
@@ -959,8 +996,8 @@ execLoop:
 			"turn_id", turnID,
 			"stop_reason", firstNonEmpty(stopReason, "end_turn"),
 			"auto_continue_attempts", autoContinueAttempts,
-			"emitted_event_count", len(events),
-			"emitted_event_type_counts", activityEventTypeCounts(events),
+			"emitted_event_count", len(emittedEvents),
+			"emitted_event_type_counts", activityEventTypeCounts(emittedEvents),
 		)
 		if a.config.autoContinueRetriableTurnError && acpStopReasonEndsTurnNormally(stopReason) {
 			if errLine, ok := acpRetriableTurnTailError(normalizer.CurrentAssistantText()); ok {
@@ -994,7 +1031,7 @@ execLoop:
 					"error":      errLine,
 					"stopReason": firstNonEmpty(stopReason, "end_turn"),
 				}))
-				emitEvents(terminalEvents)
+				emitTerminal(terminalEvents)
 				slog.Warn("agent session ACP auto-continue attempts exhausted",
 					"event", "agent_session.acp.exec.auto_continue_exhausted",
 					"provider", a.config.provider,
@@ -1015,22 +1052,23 @@ execLoop:
 			terminalEvents = append(terminalEvents, newTurnActivityEvent(session, EventTurnCanceled, turnID, SessionStatusCanceled, "", "", map[string]any{
 				"stopReason": stopReason,
 			}))
-			emitEvents(terminalEvents)
+			emitTerminal(terminalEvents)
 		case "refusal", "max_tokens", "max_turn_requests":
 			terminalEvents := normalizer.FinishFailed(session, turnID)
 			terminalEvents = append(terminalEvents, newTurnActivityEvent(session, EventTurnFailed, turnID, SessionStatusFailed, "", "", map[string]any{
 				"stopReason": stopReason,
 			}))
-			emitEvents(terminalEvents)
+			emitTerminal(terminalEvents)
 		default:
 			terminalEvents := normalizer.FinishCompleted(session, turnID)
 			terminalEvents = append(terminalEvents, newTurnActivityEvent(session, EventTurnCompleted, turnID, SessionStatusReady, "", "", map[string]any{
 				"stopReason": firstNonEmpty(stopReason, "end_turn"),
 			}))
-			emitEvents(terminalEvents)
+			emitTerminal(terminalEvents)
 		}
 		break execLoop
 	}
+	finalEvents := snapshotEvents()
 	slog.Info("agent session ACP exec finished",
 		"event", "agent_session.acp.exec.finished",
 		"provider", a.config.provider,
@@ -1039,10 +1077,10 @@ execLoop:
 		"agent_session_id", session.AgentSessionID,
 		"provider_session_id", session.ProviderSessionID,
 		"turn_id", turnID,
-		"final_event_count", len(events),
-		"final_event_type_counts", activityEventTypeCounts(events),
+		"final_event_count", len(finalEvents),
+		"final_event_type_counts", activityEventTypeCounts(finalEvents),
 	)
-	return events, nil
+	return finalEvents, nil
 }
 
 func (a *standardACPAdapter) mirrorClaudeGoalSlashPrompt(session Session, prompt string) (activityshared.Event, bool) {
@@ -1327,7 +1365,7 @@ func (a *standardACPAdapter) applySessionConfigOptions(
 	// not abort the whole session. The session stays usable on the agent's
 	// default, and the user can pick a supported value from the live list.
 	if model := strings.TrimSpace(settings.Model); model != "" && a.shouldApplyACPModelConfigOption(model, supported) {
-		model = a.resolveClaudeCodeACPModelValue(session.AgentSessionID, model)
+		model = a.resolveACPModelValue(session.AgentSessionID, model)
 		if err := a.setSessionConfigOption(ctx, client, session, "model", model); err != nil {
 			a.logStartupConfigOptionRejected(session, "model", model, err)
 		} else {
@@ -1514,7 +1552,7 @@ func (a *standardACPAdapter) ApplySessionSettings(
 		}
 		supported := map[string]bool{"model": true}
 		if advertised || a.shouldApplyACPModelConfigOption(model, supported) {
-			model = a.resolveClaudeCodeACPModelValue(session.AgentSessionID, model)
+			model = a.resolveACPModelValue(session.AgentSessionID, model)
 			if !a.sessionConfigOptionMatches(session.AgentSessionID, "model", model) {
 				if err := a.setSessionConfigOption(ctx, acpSession.client, session, "model", model); err != nil {
 					return fmt.Errorf("agent session ACP model configuration failed: %w", err)
@@ -1667,7 +1705,7 @@ func (a *standardACPAdapter) SessionState(session Session) SessionStateSnapshot 
 	if len(configOptionDescriptors) > 0 {
 		snapshot.RuntimeContext["configOptions"] = configOptionDescriptors
 	}
-	if providerConfig := providerRuntimeConfig(session, session.Provider); len(providerConfig) > 0 {
+	if providerConfig := providerRuntimeConfig(session, session.Provider, !a.hostRuntimeDiscoveryDisabled); len(providerConfig) > 0 {
 		snapshot.RuntimeContext["providerConfig"] = providerConfig
 	}
 	if usage := acpUsageRuntimeContext(state.usage); len(usage) > 0 {
@@ -2810,12 +2848,22 @@ func (a *standardACPAdapter) sessionConfigOptionAdvertisesValue(agentSessionID s
 	return acpConfigOptionAdvertisesValue(session.acpLiveState, configID, value)
 }
 
-func (a *standardACPAdapter) resolveClaudeCodeACPModelValue(agentSessionID string, model string) string {
+func (a *standardACPAdapter) resolveACPModelValue(agentSessionID string, model string) string {
 	model = strings.TrimSpace(model)
-	if model == "" || a == nil || a.config.provider != ProviderClaudeCode {
+	if model == "" || a == nil {
 		return model
 	}
 	if a.sessionConfigOptionAdvertisesValue(agentSessionID, "model", model) {
+		return model
+	}
+	if a.config.provider == ProviderPi {
+		assignmentModel := "tutti-sandbox/" + model
+		if a.sessionConfigOptionAdvertisesValue(agentSessionID, "model", assignmentModel) {
+			return assignmentModel
+		}
+		return model
+	}
+	if a.config.provider != ProviderClaudeCode {
 		return model
 	}
 	for _, candidate := range claudeCodeLegacyACPModelCandidates(model) {

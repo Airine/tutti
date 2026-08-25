@@ -118,6 +118,75 @@ test("refresh sends includeNetwork only when the caller opts in", async () => {
   assert.deepEqual(includeNetworkRequests, [undefined, true]);
 });
 
+test("consented Remote environment reports use the private diagnostics adapter", async () => {
+  const reports: unknown[] = [];
+  const service = new DesktopAgentProviderStatusService({
+    reporterNow: () => 1749124800000,
+    remoteDiagnosticsReporter: async (report) => {
+      reports.push(report);
+    },
+    tuttidClient: createTuttidClient({
+      snapshots: [
+        createStatusResponse([
+          createProviderStatus({
+            actions: [],
+            availability: "ready",
+            network: {
+              providerApi: {
+                endpoint: "https://api.example.test",
+                reachable: true
+              },
+              proxy: {
+                configured: false,
+                reachable: false
+              },
+              registry: {
+                endpoint: "https://registry.example.test",
+                reachable: true
+              }
+            }
+          })
+        ])
+      ]
+    }),
+    terminalCommandRunner: {
+      async runTerminalCommand() {}
+    }
+  });
+
+  await service.refresh(["codex"], { includeNetwork: true });
+  await service.reportEnvIssue("codex");
+  assert.deepEqual(reports, []);
+
+  service.setDiagnosticsConsent(true);
+  await service.reportEnvIssue("codex");
+
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0], {
+    accountPresent: false,
+    adapterInstalled: true,
+    adapterRequiredVersion: "",
+    adapterTarget: "codex",
+    adapterVersion: "",
+    apiEndpoint: "https://api.example.test",
+    authenticated: false,
+    availabilityStatus: "ready",
+    cliInstalled: true,
+    cliPath: "",
+    cliVersion: "",
+    clientTimestamp: 1749124800000,
+    consentGiven: true,
+    networkApiStatus: "reachable",
+    networkProxyConfigured: false,
+    networkProxyReachable: false,
+    networkRegistryReachable: true,
+    provider: "codex",
+    proxyUrl: "",
+    reasonCode: "",
+    registryEndpoint: "https://registry.example.test"
+  });
+});
+
 test("a local-only refresh keeps the network the wizard fetched", async () => {
   const network = {
     registry: { reachable: true, endpoint: "https://registry.npmjs.org" },

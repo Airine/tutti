@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "scope": "public-vdi-experience-poc-manual-input",
+  "completedAt": "1970-01-01T00:00:00.000Z",
+  "participants": 1,
+  "preconditions": {
+    "loopbackSshTunnelOnly": true,
+    "noProductionCredentials": true,
+    "syntheticDataOnly": true,
+    "testGitLabRepositoryOnly": true
+  },
+  "checks": {
+    "kasmVncLogin": "not-run",
+    "chineseAgentInput": "not-run",
+    "chineseTerminalInput": "not-run",
+    "agentGuiCreateStreamCancel": "not-run",
+    "terminalResizeReconnect": "not-run",
+    "dockerBuildRunCompose": "not-run",
+    "localhostPreview": "not-run",
+    "gitLabClonePushMergeRequest": "not-run",
+    "openAiResponses": "not-run",
+    "anthropicMessages": "not-run",
+    "remoteDesktopResponsiveness": "not-run"
+  },
+  "newApiEvidence": {
+    "anthropicMessages": {
+      "latencyMs": null,
+      "requestId": null
+    },
+    "openAiResponses": {
+      "latencyMs": null,
+      "requestId": null
+    }
+  }
+}

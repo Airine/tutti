@@ -153,6 +153,23 @@ var composerProfiles = map[string]composerProfile{
 		DefaultReasoningEffort: "high",
 		Capabilities:           []string{"imageInput", "planMode", "interrupt"},
 	},
+	agentprovider.Pi:       remoteHarnessComposerProfile(),
+	agentprovider.Penguin:  remoteHarnessComposerProfile(),
+	agentprovider.KimiCode: remoteHarnessComposerProfile(),
+}
+
+func remoteHarnessComposerProfile() composerProfile {
+	return composerProfile{
+		ModelSelection: true, UsesModelCatalog: true,
+		ReasoningEffort: true, DefaultReasoningEffort: "high",
+		Capabilities: []string{"imageInput", "interrupt"}, PermissionConfigurable: true,
+		DefaultPermissionModeID: "auto",
+		PermissionModes: []PermissionModeOption{
+			{ID: "read-only", Semantic: PermissionModeSemanticAskBeforeWrite},
+			{ID: "auto", Semantic: PermissionModeSemanticAuto},
+			{ID: "full-access", Semantic: PermissionModeSemanticFullAccess},
+		},
+	}
 }
 
 // composerProfileFor resolves the provider's composer profile. Unknown

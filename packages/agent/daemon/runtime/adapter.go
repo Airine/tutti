@@ -5,13 +5,18 @@ import (
 	"errors"
 
 	activityshared "github.com/tutti-os/tutti/packages/agent/daemon/activity/events"
+	executionbackend "github.com/tutti-os/tutti/packages/execution/backend"
 )
 
 var ErrLiveSessionBusy = errors.New("agent live session is busy")
 
 type ProcessSpec struct {
-	Provider             string
-	AgentSessionID       string
+	Provider       string
+	AgentSessionID string
+	// LaunchID identifies one provider-process incarnation. Runner transports
+	// generate it when omitted; durable hosts may reserve and persist it before
+	// startup so an ambiguous retry reuses the same idempotency generation.
+	LaunchID             string
 	RoomID               string
 	CWD                  string
 	Command              []string
@@ -21,16 +26,40 @@ type ProcessSpec struct {
 }
 
 type ProcessFrame struct {
+	Seq      *int64
 	Stdout   []byte
 	Stderr   []byte
 	ExitCode *int
 	Message  string
 }
 
+// ProcessAttachSpec is private host recovery input. LaunchID is the execution
+// backend runtime-session ID for one process incarnation, not the longer-lived
+// AgentSessionID. ProcessID must remain daemon-to-runner state.
+type ProcessAttachSpec struct {
+	RoomID    string
+	LaunchID  string
+	ProcessID string
+	AfterSeq  *int64
+}
+
+type DurableProcessIdentity struct {
+	LaunchID  string `json:"-"`
+	ProcessID string `json:"-"`
+}
+
 type ProcessConnection interface {
 	Send([]byte) error
 	Recv() (ProcessFrame, error)
 	Close() error
+}
+
+// DurableProcessConnection exposes runner recovery identity only to trusted
+// Go hosts. Agent sessions, activity events, and HTTP projections must not
+// include these fields.
+type DurableProcessConnection interface {
+	ProcessConnection
+	DurableProcessIdentity() DurableProcessIdentity
 }
 
 type GracefulProcessConnection interface {
@@ -40,8 +69,30 @@ type GracefulProcessConnection interface {
 	Kill() error
 }
 
+// SignalingProcessConnection exposes the canonical typed signal contract when
+// the underlying Local or runner process supports it.
+type SignalingProcessConnection interface {
+	GracefulProcessConnection
+	Signal(executionbackend.Signal) error
+}
+
 type ProcessTransport interface {
 	Start(context.Context, ProcessSpec) (ProcessConnection, error)
+}
+
+type AttachableProcessTransport interface {
+	ProcessTransport
+	Attach(context.Context, ProcessAttachSpec) (DurableProcessConnection, error)
+}
+
+// RunnerBackedProcessTransport marks transports whose process lifecycle is
+// owned by an assignment runner rather than the tuttid host. Fixed-assignment
+// composition roots require this contract and reject Local transports. The
+// package-private marker prevents hosts from labelling an arbitrary transport
+// runner-backed without using the assignment-bound constructor.
+type RunnerBackedProcessTransport interface {
+	AttachableProcessTransport
+	runnerBackedProcessTransport()
 }
 
 type EventSink func([]activityshared.Event)

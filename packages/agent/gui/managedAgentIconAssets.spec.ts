@@ -12,6 +12,7 @@ import {
   manageAgentTuttiUrl,
   manageAgentOpenclawUrl,
   opencodeRoundedUrl,
+  piBadgeUrl,
   tuttiDocRoundedUrl,
   openclawRoundedUrl
 } from "./managedAgentIconAssets.ts";
@@ -48,6 +49,9 @@ describe("managed agent icon assets", () => {
     expect(manageAgentTuttiUrl).toBe(tuttiDocRoundedUrl);
     expect(manageAgentOpenclawUrl).toBe(openclawRoundedUrl);
     expect(manageAgentOpenCodeUrl).toBe(opencodeRoundedUrl);
+    expect(MANAGED_AGENT_ICON_URLS.pi).toBe(piBadgeUrl);
+    expect(MANAGED_AGENT_ICON_ROUNDED_URLS.pi).toBe(piBadgeUrl);
+    expect(MANAGED_AGENT_PROVIDER_RAIL_ICON_URLS.pi).toBe(piBadgeUrl);
 
     expect(agentGuiDockIconUrls["claude-code"]).toBe(claudeRoundedUrl);
     expect(agentGuiDockIconUrls.codex).toBe(codexRoundedUrl);

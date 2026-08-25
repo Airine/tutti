@@ -12,6 +12,7 @@ const schemaMigrationWorkspacesV1 = "workspaces_v1"
 const schemaMigrationWorkspacesV2 = "workspaces_v2"
 const schemaMigrationWorkspacesV3 = "workspaces_v3"
 const schemaMigrationWorkspacesV4 = "workspaces_v4"
+const schemaMigrationWorkspaceTerminalsV1 = "workspace_terminals_v1"
 const schemaMigrationWorkspaceIssuesV1 = "workspace_issues_v1"
 const schemaMigrationWorkspaceIssuesV2 = "workspace_issues_v2"
 const schemaMigrationWorkspaceIssuesV3 = "workspace_issues_v3"
@@ -45,6 +46,7 @@ const schemaMigrationManagedCredentialsV1 = "managed_credentials_v1"
 const schemaMigrationAppFactoryJobsV1 = "app_factory_jobs_v1"
 const schemaMigrationAppFactoryJobsV2 = "app_factory_jobs_v2"
 const schemaMigrationAppFactoryJobsV3 = "app_factory_jobs_v3"
+const schemaMigrationWorkspaceAgentRunnerProcessesV1 = "workspace_agent_runner_processes_v1"
 
 func (s *SQLiteStore) Migrate(ctx context.Context) error {
 	if s == nil || s.db == nil {
@@ -83,6 +85,14 @@ INSERT OR IGNORE INTO tuttid_schema_migrations (id, applied_at_unix_ms)
 	}
 
 	if err := s.applyWorkspacesV4(ctx); err != nil {
+		return err
+	}
+
+	if err := s.applyWorkspaceAgentRunnerProcessesV1(ctx); err != nil {
+		return err
+	}
+
+	if err := s.applyWorkspaceTerminalsV1(ctx); err != nil {
 		return err
 	}
 

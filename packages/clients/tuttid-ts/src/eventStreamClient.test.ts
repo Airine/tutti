@@ -886,6 +886,89 @@ test("tuttid event stream client reconnects and flushes current subscriptions", 
   client.dispose();
 });
 
+test("tuttid event stream client retries ticket resolution and obtains a fresh URL", async () => {
+  const sockets: FakeEventStreamSocket[] = [];
+  const reconnectScheduler = new FakeReconnectScheduler();
+  const connectionStates: string[] = [];
+  let resolveCalls = 0;
+  const client = createTuttidEventStreamClient({
+    reconnect: reconnectScheduler.config,
+    async resolveUrl() {
+      resolveCalls += 1;
+      if (resolveCalls === 1) {
+        throw new Error("ticket service unavailable");
+      }
+      return `wss://gateway.example.test/events?ticket=${resolveCalls}`;
+    },
+    webSocketFactory(url) {
+      const socket = new FakeEventStreamSocket(url);
+      sockets.push(socket);
+      return socket;
+    }
+  });
+
+  client.subscribeConnectionState((state) => {
+    connectionStates.push(state);
+  });
+  await assert.rejects(client.connect(), /ticket service unavailable/u);
+  assert.equal(reconnectScheduler.timeoutCount(), 1);
+  assert.deepEqual(connectionStates, ["connecting", "disconnected"]);
+
+  reconnectScheduler.tickTimeout();
+  await Promise.resolve();
+  await Promise.resolve();
+  const socket = sockets[0];
+  assert.ok(socket);
+  assert.equal(socket.url, "wss://gateway.example.test/events?ticket=2");
+  socket.emitMessage({
+    catalogRevision: businessEventCatalogRevision,
+    kind: "ready",
+    protocolVersion: 1,
+    serverTime: "2026-05-30T08:00:00Z"
+  });
+  await Promise.resolve();
+
+  assert.equal(resolveCalls, 2);
+  assert.deepEqual(connectionStates, [
+    "connecting",
+    "disconnected",
+    "connecting",
+    "connected"
+  ]);
+  client.dispose();
+});
+
+test("tuttid event stream client does not create a socket after disposal during ticket resolution", async () => {
+  let releaseTicket!: (url: string) => void;
+  const ticket = new Promise<string>((resolve) => {
+    releaseTicket = resolve;
+  });
+  const reconnectScheduler = new FakeReconnectScheduler();
+  const connectionStates: string[] = [];
+  let socketCreations = 0;
+  const client = createTuttidEventStreamClient({
+    reconnect: reconnectScheduler.config,
+    resolveUrl: () => ticket,
+    webSocketFactory() {
+      socketCreations += 1;
+      return new FakeEventStreamSocket("wss://gateway.example.test/events");
+    }
+  });
+  client.subscribeConnectionState((state) => {
+    connectionStates.push(state);
+  });
+
+  const connect = client.connect();
+  await Promise.resolve();
+  client.dispose();
+  releaseTicket("wss://gateway.example.test/events?ticket=late");
+
+  await assert.rejects(connect, /disposed/u);
+  assert.equal(socketCreations, 0);
+  assert.equal(reconnectScheduler.timeoutCount(), 0);
+  assert.deepEqual(connectionStates, ["connecting", "disposed"]);
+});
+
 class FakeEventStreamSocket {
   readonly closeCalls: Array<{ code?: number; reason?: string }> = [];
   readonly sent: unknown[] = [];

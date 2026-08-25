@@ -48,6 +48,9 @@ function createTransportClient(
     async applyWorkspaceGitPatch() {
       throw new Error("not used");
     },
+    async readWorkspaceGitDiff() {
+      throw new Error("not used");
+    },
     async listCliCapabilities() {
       throw new Error("not used");
     },
@@ -431,6 +434,21 @@ function createTransportClient(
     },
     async trackEvents() {},
     async useUserProject() {
+      throw new Error("not used");
+    },
+    async listManagedModelProviders() {
+      throw new Error("not used");
+    },
+    async listManagedModelProviderModels() {
+      throw new Error("not used");
+    },
+    async putManagedModelProvider() {
+      throw new Error("not used");
+    },
+    async deleteManagedModelProvider() {
+      throw new Error("not used");
+    },
+    async testManagedModelProvider() {
       throw new Error("not used");
     },
     ...overrides

@@ -29,10 +29,24 @@ type claudeCodeSessionMeta struct {
 	options            map[string]any
 }
 
-func buildClaudeCodeSessionMeta(session Session) (claudeCodeSessionMeta, error) {
+func buildClaudeCodeSessionMeta(session Session, allowHostFileDiscovery bool) (claudeCodeSessionMeta, error) {
 	meta := claudeCodeSessionMeta{
 		systemPromptPath: sessionEnvValue(session.Env, claudeSystemPromptFileEnv),
 		pluginDirPath:    sessionEnvValue(session.Env, claudePluginDirEnv),
+	}
+	if !allowHostFileDiscovery {
+		if strings.TrimSpace(meta.systemPromptPath) != "" {
+			return meta, claudeProviderMetaError{
+				phase: "system_prompt",
+				err:   errors.New("claude system prompt file is disabled in resolver-required mode"),
+			}
+		}
+		if strings.TrimSpace(meta.pluginDirPath) != "" {
+			return meta, claudeProviderMetaError{
+				phase: "plugin_dir",
+				err:   errors.New("claude plugin directory is disabled in resolver-required mode"),
+			}
+		}
 	}
 	systemPrompt, err := claudeSystemPromptAppend(session.Env)
 	if err != nil {
@@ -64,6 +78,13 @@ func buildClaudeCodeSessionMeta(session Session) (claudeCodeSessionMeta, error) 
 		}
 	}
 	if model := claudeCodeCustomModel(session); model != "" {
+		meta.options["model"] = model
+		meta.options["env"] = map[string]string{
+			"ANTHROPIC_MODEL":                model,
+			"ANTHROPIC_DEFAULT_HAIKU_MODEL":  model,
+			"ANTHROPIC_DEFAULT_OPUS_MODEL":   model,
+			"ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+		}
 		extraArgs["model"] = model
 	}
 	if len(extraArgs) > 0 {

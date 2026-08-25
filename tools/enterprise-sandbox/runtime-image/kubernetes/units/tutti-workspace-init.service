@@ -1,0 +1,21 @@
+[Unit]
+Description=Initialize the fixed Tutti Assignment workspace
+After=tutti-runnerd.service
+Requires=tutti-runnerd.service
+
+[Service]
+Type=oneshot
+User=sandbox
+Group=sandbox
+EnvironmentFile=/etc/tutti/tuttid.env
+ExecStart=/usr/local/sbin/tutti-workspace-init
+RemainAfterExit=yes
+StandardOutput=journal+console
+StandardError=journal+console
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/state /workspace
+
+[Install]
+WantedBy=multi-user.target

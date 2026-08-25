@@ -4,21 +4,28 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	agentsessionstore "github.com/tutti-os/tutti/packages/agent/daemon/activity"
 	agentactivitybiz "github.com/tutti-os/tutti/services/tuttid/biz/agentactivity"
 	reporterservice "github.com/tutti-os/tutti/services/tuttid/service/reporter"
-	agentnoderesult "github.com/tutti-os/tutti/services/tuttid/service/reporter/events/agent/node_result"
 )
 
 type ActivityProjection struct {
-	repo                   agentactivitybiz.Repository
-	analyticsReporter      reporterservice.Reporter
-	publisher              ActivityUpdatePublisher
-	sessionMessageObserver SessionMessageObserver
-	sessionStateObserver   SessionStateObserver
+	repo                    agentactivitybiz.Repository
+	analyticsReporter       reporterservice.Reporter
+	publisher               ActivityUpdatePublisher
+	sessionMessageObserver  SessionMessageObserver
+	sessionStateObserver    SessionStateObserver
+	sessionStateProjectorMu sync.RWMutex
+	sessionStateProjector   activitySessionStateProjector
 }
+
+type activitySessionStateProjector func(
+	context.Context,
+	agentsessionstore.ReportSessionStateInput,
+) (agentsessionstore.ReportSessionStateInput, error)
 
 func NewActivityProjection(repo agentactivitybiz.Repository) *ActivityProjection {
 	return &ActivityProjection{repo: repo}
@@ -70,6 +77,31 @@ func (p *ActivityProjection) SetSessionStateObserver(observer SessionStateObserv
 	p.sessionStateObserver = observer
 }
 
+func (p *ActivityProjection) setSessionStateProjector(projector activitySessionStateProjector) {
+	if p == nil {
+		return
+	}
+	p.sessionStateProjectorMu.Lock()
+	p.sessionStateProjector = projector
+	p.sessionStateProjectorMu.Unlock()
+}
+
+func (p *ActivityProjection) projectSessionState(
+	ctx context.Context,
+	input agentsessionstore.ReportSessionStateInput,
+) (agentsessionstore.ReportSessionStateInput, error) {
+	if p == nil {
+		return input, nil
+	}
+	p.sessionStateProjectorMu.RLock()
+	projector := p.sessionStateProjector
+	p.sessionStateProjectorMu.RUnlock()
+	if projector == nil {
+		return input, nil
+	}
+	return projector(ctx, input)
+}
+
 func normalizeReportSessionOrigins(
 	sessionOrigin string,
 	source agentsessionstore.EventSource,
@@ -117,6 +149,10 @@ func (p *ActivityProjection) ReportSessionState(
 	}
 	input.SessionOrigin = sessionOrigin
 	input.Source = source
+	input, err = p.projectSessionState(ctx, input)
+	if err != nil {
+		return agentsessionstore.ReportSessionStateReply{}, err
+	}
 	result, err := p.repo.ReportSessionState(ctx, agentactivitybiz.SessionStateReport{
 		WorkspaceID:    strings.TrimSpace(input.WorkspaceID),
 		AgentSessionID: strings.TrimSpace(input.AgentSessionID),
@@ -179,28 +215,6 @@ func (p *ActivityProjection) ReportSessionState(
 	return reply, nil
 }
 
-func (p *ActivityProjection) reportFailedRuntimeNodeResult(ctx context.Context, input agentsessionstore.ReportSessionStateInput) {
-	if p == nil || p.analyticsReporter == nil {
-		return
-	}
-	if !isFailedAgentLifecycleStatus(input.State.LifecycleStatus) {
-		return
-	}
-	errorMessage := strings.TrimSpace(input.State.LastError)
-	if errorMessage == "" {
-		errorMessage = "Agent runtime session failed."
-	}
-	agentnoderesult.Track(ctx, p.analyticsReporter, agentnoderesult.BuildParams(agentnoderesult.NodeResultInput{
-		AgentSessionID: input.AgentSessionID,
-		ErrorCode:      classifyRuntimeNodeErrorCode(errorMessage),
-		ErrorMessage:   errorMessage,
-		Flow:           "runtime_activity",
-		Node:           "runtime_exec",
-		Provider:       firstNonEmptyString(input.State.Provider, input.Source.Provider),
-		Status:         "failure",
-	}))
-}
-
 func sessionStateTitle(state agentsessionstore.WorkspaceAgentSessionStateUpdate) string {
 	return firstNonEmptyString(
 		state.Title,
@@ -233,32 +247,6 @@ func activitySessionDeletedEventPayload(workspaceID string, agentSessionID strin
 		"eventType":       "session_deleted",
 		"workspaceId":     strings.TrimSpace(workspaceID),
 	}
-}
-
-func isFailedAgentLifecycleStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "failed", "failure", "error", "errored":
-		return true
-	default:
-		return false
-	}
-}
-
-func classifyRuntimeNodeErrorCode(message string) string {
-	normalized := strings.ToLower(strings.TrimSpace(message))
-	if strings.Contains(normalized, "network") ||
-		strings.Contains(normalized, "connection") ||
-		strings.Contains(normalized, "disconnected") ||
-		strings.Contains(normalized, "econnreset") ||
-		strings.Contains(normalized, "socket") {
-		return agentnoderesult.ErrorCodeRuntimeNetworkDisconnected
-	}
-	if strings.Contains(normalized, "process") ||
-		strings.Contains(normalized, "exit") ||
-		strings.Contains(normalized, "exited") {
-		return agentnoderesult.ErrorCodeRuntimeProcessExited
-	}
-	return agentnoderesult.ErrorCodeRuntimeExecFailed
 }
 
 func (p *ActivityProjection) ReportSessionMessages(
@@ -762,65 +750,6 @@ func (p *ActivityProjection) observeSessionMessages(
 		return
 	}
 	p.sessionMessageObserver.ObserveAgentSessionMessages(ctx, input, reply)
-}
-
-func activityMessageUpdates(updates []agentsessionstore.WorkspaceAgentSessionMessageUpdate) []agentactivitybiz.MessageUpdate {
-	if len(updates) == 0 {
-		return nil
-	}
-	out := make([]agentactivitybiz.MessageUpdate, 0, len(updates))
-	for _, update := range updates {
-		out = append(out, agentactivitybiz.MessageUpdate{
-			MessageID:         strings.TrimSpace(update.MessageID),
-			TurnID:            strings.TrimSpace(update.TurnID),
-			Role:              strings.TrimSpace(update.Role),
-			Kind:              strings.TrimSpace(update.Kind),
-			Status:            strings.TrimSpace(update.Status),
-			ContentDelta:      update.ContentDelta,
-			Payload:           update.Payload,
-			OccurredAtUnixMS:  update.OccurredAtUnixMS,
-			StartedAtUnixMS:   update.StartedAtUnixMS,
-			CompletedAtUnixMS: update.CompletedAtUnixMS,
-		})
-	}
-	return out
-}
-
-func activityMessagesEventPayload(messages []agentactivitybiz.Message) []map[string]any {
-	if len(messages) == 0 {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(messages))
-	for _, message := range messages {
-		item := map[string]any{
-			"agentSessionId":   strings.TrimSpace(message.AgentSessionID),
-			"id":               message.ID,
-			"kind":             strings.TrimSpace(message.Kind),
-			"messageId":        strings.TrimSpace(message.MessageID),
-			"occurredAtUnixMs": message.OccurredAtUnixMS,
-			"payload":          clonePayload(message.Payload),
-			"role":             strings.TrimSpace(message.Role),
-			"turnId":           strings.TrimSpace(message.TurnID),
-			"version":          message.Version,
-		}
-		if status := strings.TrimSpace(message.Status); status != "" {
-			item["status"] = status
-		}
-		if message.StartedAtUnixMS > 0 {
-			item["startedAtUnixMs"] = message.StartedAtUnixMS
-		}
-		if message.CompletedAtUnixMS > 0 {
-			item["completedAtUnixMs"] = message.CompletedAtUnixMS
-		}
-		if message.CreatedAtUnixMS > 0 {
-			item["createdAtUnixMs"] = message.CreatedAtUnixMS
-		}
-		if message.UpdatedAtUnixMS > 0 {
-			item["updatedAtUnixMs"] = message.UpdatedAtUnixMS
-		}
-		out = append(out, item)
-	}
-	return out
 }
 
 func firstNonEmptyString(values ...string) string {

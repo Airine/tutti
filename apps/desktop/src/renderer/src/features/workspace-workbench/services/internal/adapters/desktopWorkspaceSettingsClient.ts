@@ -3,6 +3,7 @@ import type {
   DesktopDeveloperApi,
   DesktopRuntimeApi
 } from "@preload/types";
+import type { TuttidClient } from "@tutti-os/client-tuttid-ts";
 import type {
   ClearDeveloperLogsResult,
   DesktopComputerUseActionResult,
@@ -19,18 +20,6 @@ import type {
   WorkspaceManagedModelProviderConfig,
   WorkspaceManagedModelProviderID
 } from "../../workspaceSettingsTypes.ts";
-
-interface ManagedProviderListResponse {
-  providers: WorkspaceManagedModelProviderConfig[];
-}
-
-interface ManagedProviderResponse {
-  provider: WorkspaceManagedModelProviderConfig;
-}
-
-interface ManagedProviderModelsResponse {
-  models: WorkspaceManagedModelProviderConfig["models"];
-}
 
 interface ClearWorkspaceAgentSessionsResponse {
   removedMessages: number;
@@ -107,6 +96,7 @@ export function createDesktopWorkspaceSettingsClient(input: {
   computerUseApi: DesktopComputerUseApi;
   developerApi: DesktopDeveloperApi;
   runtimeApi: DesktopRuntimeApi;
+  tuttidClient: TuttidClient;
 }): DesktopWorkspaceSettingsClient {
   return {
     checkComputerUseStatus() {
@@ -158,80 +148,40 @@ export function createDesktopWorkspaceSettingsClient(input: {
       return input.developerApi.openLogFile(kind);
     },
     async listManagedModelProviders(workspaceID) {
-      const response = await requestDaemon<ManagedProviderListResponse>(
-        input.runtimeApi,
-        `/v1/workspaces/${encodeURIComponent(workspaceID)}/managed-model-providers`
-      );
+      const response =
+        await input.tuttidClient.listManagedModelProviders(workspaceID);
       return response.providers;
     },
     async listManagedModelProviderModels(workspaceID, providerID, body) {
-      const response = await requestDaemon<ManagedProviderModelsResponse>(
-        input.runtimeApi,
-        `/v1/workspaces/${encodeURIComponent(workspaceID)}/managed-model-providers/${encodeURIComponent(providerID)}/models`,
-        {
-          body,
-          method: "POST"
-        }
+      const response = await input.tuttidClient.listManagedModelProviderModels(
+        workspaceID,
+        providerID,
+        body
       );
       return response.models;
     },
     async clearWorkspaceAgentSessions(workspaceID) {
-      return await requestDaemon<ClearWorkspaceAgentSessionsResponse>(
-        input.runtimeApi,
-        `/v1/workspaces/${encodeURIComponent(workspaceID)}/agent-sessions`,
-        {
-          method: "DELETE"
-        }
-      );
+      return await input.tuttidClient.clearWorkspaceAgentSessions(workspaceID);
     },
     async putManagedModelProvider(workspaceID, providerID, body) {
-      const response = await requestDaemon<ManagedProviderResponse>(
-        input.runtimeApi,
-        `/v1/workspaces/${encodeURIComponent(workspaceID)}/managed-model-providers/${encodeURIComponent(providerID)}`,
-        {
-          body,
-          method: "PUT"
-        }
+      const response = await input.tuttidClient.putManagedModelProvider(
+        workspaceID,
+        providerID,
+        body
       );
       return response.provider;
     },
     async deleteManagedModelProvider(workspaceID, providerID) {
-      await requestDaemon(
-        input.runtimeApi,
-        `/v1/workspaces/${encodeURIComponent(workspaceID)}/managed-model-providers/${encodeURIComponent(providerID)}`,
-        {
-          method: "DELETE"
-        }
+      await input.tuttidClient.deleteManagedModelProvider(
+        workspaceID,
+        providerID
       );
     },
     async testManagedModelProvider(workspaceID, providerID) {
-      await requestDaemon(
-        input.runtimeApi,
-        `/v1/workspaces/${encodeURIComponent(workspaceID)}/managed-model-providers/${encodeURIComponent(providerID)}/test`,
-        {
-          method: "POST"
-        }
+      await input.tuttidClient.testManagedModelProvider(
+        workspaceID,
+        providerID
       );
     }
   };
-}
-
-async function requestDaemon<TResult = unknown>(
-  runtimeApi: DesktopRuntimeApi,
-  pathname: string,
-  init: { body?: unknown; method?: string } = {}
-): Promise<TResult> {
-  const config = await runtimeApi.getBackendConfig();
-  const response = await fetch(new URL(pathname, config.baseUrl), {
-    body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    headers: {
-      Authorization: `Bearer ${config.accessToken}`,
-      "Content-Type": "application/json"
-    },
-    method: init.method ?? "GET"
-  });
-  if (!response.ok) {
-    throw new Error(`Daemon request failed (${response.status}).`);
-  }
-  return (await response.json()) as TResult;
 }

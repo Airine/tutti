@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1922,7 +1924,7 @@ func TestServiceSendInputRejectsUnsupportedImageBeforePersistingAttachment(t *te
 	}
 }
 
-func TestServiceLocalAttachmentPathRequiresWorkspaceSession(t *testing.T) {
+func TestServiceAttachmentReadsRequireWorkspaceSession(t *testing.T) {
 	runtime := newFakeRuntime()
 	runtime.sessions["ws-1:session-1"] = RuntimeSession{
 		ID:          "session-1",
@@ -1954,6 +1956,39 @@ func TestServiceLocalAttachmentPathRequiresWorkspaceSession(t *testing.T) {
 	}
 	if _, err := service.LocalAttachmentPath(context.Background(), "ws-2", "session-1", "attachment-1", "image/png"); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("LocalAttachmentPath() cross-workspace error = %v, want ErrSessionNotFound", err)
+	}
+	reconciled := make([]PersistedSession, 0)
+	service.SessionReader = &fakeSessionReader{
+		reconciled: &reconciled,
+		sessions: map[string]PersistedSession{
+			"ws-1:session-1": {
+				ID:           "session-1",
+				WorkspaceID:  "ws-1",
+				Provider:     "codex",
+				Status:       "working",
+				CurrentPhase: "working",
+			},
+		},
+	}
+	attachment, err := service.ReadAttachment(context.Background(), "ws-1", "session-1", "attachment-1")
+	if err != nil {
+		t.Fatalf("ReadAttachment() error = %v", err)
+	}
+	if attachment.AttachmentID != "attachment-1" || attachment.MimeType != "image/png" ||
+		attachment.Data != base64.StdEncoding.EncodeToString([]byte("png")) {
+		t.Fatalf("ReadAttachment() = %#v", attachment)
+	}
+	if _, err := service.ReadAttachment(context.Background(), "ws-2", "session-1", "attachment-1"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("ReadAttachment() cross-workspace error = %v, want ErrSessionNotFound", err)
+	}
+	if _, err := service.ReadAttachment(context.Background(), "ws-1", "session-2", "attachment-1"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("ReadAttachment() wrong-session error = %v, want ErrSessionNotFound", err)
+	}
+	if _, err := service.ReadAttachment(context.Background(), "ws-1", "session-1", "missing"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("ReadAttachment() missing-attachment error = %v, want ErrSessionNotFound", err)
+	}
+	if len(reconciled) != 0 {
+		t.Fatalf("attachment reads reconciled runtime state: %#v", reconciled)
 	}
 }
 
@@ -3275,8 +3310,10 @@ func TestGetComposerOptionsClaudeCodeStartsHiddenDiscoveryOnceAndDeletesLater(t 
 	if len(runtime.startCalls) != 1 {
 		t.Fatalf("start calls = %d, want one hidden discovery", len(runtime.startCalls))
 	}
-	if len(runtime.closeCalls) != 0 {
-		t.Fatalf("close calls = %#v, want no immediate hidden discovery cleanup", runtime.closeCalls)
+	select {
+	case closeCall := <-runtime.closeCallEvents:
+		t.Fatalf("close call = %#v, want no immediate hidden discovery cleanup", closeCall)
+	default:
 	}
 	if !options.ModelConfig.Configurable || len(options.ModelConfig.Options) != 2 {
 		t.Fatalf("modelConfig = %#v, want discovered Claude model config", options.ModelConfig)
@@ -3300,17 +3337,14 @@ func TestGetComposerOptionsClaudeCodeStartsHiddenDiscoveryOnceAndDeletesLater(t 
 		t.Fatalf("second modelConfig = %#v, want cached discovered model config", second.ModelConfig)
 	}
 
-	deadline := time.After(2 * time.Second)
-	for len(runtime.closeCalls) == 0 {
-		select {
-		case <-deadline:
-			t.Fatalf("close calls = %#v, want delayed hidden discovery cleanup", runtime.closeCalls)
-		default:
-			time.Sleep(5 * time.Millisecond)
-		}
+	var closeCall RuntimeCloseInput
+	select {
+	case closeCall = <-runtime.closeCallEvents:
+	case <-time.After(2 * time.Second):
+		t.Fatal("want delayed hidden discovery cleanup")
 	}
-	if runtime.closeCalls[0].AgentSessionID != runtime.startCalls[0].AgentSessionID {
-		t.Fatalf("close calls = %#v, want delayed cleanup for hidden discovery session %q", runtime.closeCalls, runtime.startCalls[0].AgentSessionID)
+	if closeCall.AgentSessionID != runtime.startCalls[0].AgentSessionID {
+		t.Fatalf("close call = %#v, want delayed cleanup for hidden discovery session %q", closeCall, runtime.startCalls[0].AgentSessionID)
 	}
 }
 
@@ -4490,6 +4524,40 @@ func TestServiceListSessionSectionsUsesCurrentProjectsAndConversations(t *testin
 	}
 	if reader.lastInput.AgentTargetID != "claude-target" {
 		t.Fatalf("reader agentTargetID = %q, want claude-target", reader.lastInput.AgentTargetID)
+	}
+}
+
+func TestServiceListSessionSectionsWithoutLocalProjectsForFixedAssignment(t *testing.T) {
+	reader := &fakeSectionReader{
+		pages: map[string]agentactivitybiz.SessionSectionPage{
+			"conversations": {
+				Sessions: []agentactivitybiz.Session{{
+					ID:          "assignment-session",
+					WorkspaceID: "assignment-1",
+					Provider:    "codex",
+				}},
+			},
+		},
+	}
+	service := NewService(newFakeRuntime())
+	service.SessionReader = reader
+	service.SessionFeaturePolicy = NewFixedAssignmentSessionFeaturePolicy()
+
+	page, err := service.ListSessionSections(context.Background(), "assignment-1", ListSessionSectionsInput{
+		LimitPerSection: 5,
+	})
+	if err != nil {
+		t.Fatalf("ListSessionSections returned error: %v", err)
+	}
+	if len(page.Sections) != 1 {
+		t.Fatalf("sections = %d, want only conversations", len(page.Sections))
+	}
+	section := page.Sections[0]
+	if section.Kind != sessionSectionKindConversations || section.SectionKey != sessionSectionKeyConversations {
+		t.Fatalf("conversations section = %#v", section)
+	}
+	if got, want := sessionIDs(section.Sessions), []string{"assignment-session"}; !slices.Equal(got, want) {
+		t.Fatalf("conversation sessions = %#v, want %#v", got, want)
 	}
 }
 
@@ -5820,12 +5888,14 @@ func TestServiceListMessagesValidatesInputs(t *testing.T) {
 }
 
 type fakeRuntime struct {
+	mu                     sync.Mutex
 	nextID                 int
 	cancelCalls            []RuntimeCancelInput
 	cancelResult           RuntimeCancelResult
 	cancelResultSet        bool
 	closeErr               error
 	closeCalls             []RuntimeCloseInput
+	closeCallEvents        chan RuntimeCloseInput
 	execErr                error
 	execCalls              []RuntimeExecInput
 	resumeCalls            []RuntimeResumeInput
@@ -6079,8 +6149,18 @@ func (f fakeMessageReader) ListSessionMessages(
 
 func newFakeRuntime() *fakeRuntime {
 	return &fakeRuntime{
-		sessions: make(map[string]RuntimeSession),
+		closeCallEvents: make(chan RuntimeCloseInput, 1),
+		sessions:        make(map[string]RuntimeSession),
 	}
+}
+
+func (f *fakeRuntime) setSession(workspaceID string, session RuntimeSession) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sessions == nil {
+		f.sessions = make(map[string]RuntimeSession)
+	}
+	f.sessions[workspaceID+":"+session.ID] = session
 }
 
 func (f *fakeRuntime) Cancel(_ context.Context, input RuntimeCancelInput) (RuntimeCancelResult, error) {
@@ -6099,15 +6179,21 @@ func (*fakeRuntime) GoalControl(_ context.Context, input RuntimeGoalControlInput
 }
 
 func (f *fakeRuntime) Close(_ context.Context, input RuntimeCloseInput) error {
+	f.mu.Lock()
 	f.closeCalls = append(f.closeCalls, input)
 	if f.closeHook != nil {
 		f.closeHook(input)
 	}
-	if f.closeErr != nil {
-		return f.closeErr
+	closeErr := f.closeErr
+	if closeErr == nil {
+		delete(f.sessions, input.WorkspaceID+":"+input.AgentSessionID)
 	}
-	delete(f.sessions, input.WorkspaceID+":"+input.AgentSessionID)
-	return nil
+	f.mu.Unlock()
+	select {
+	case f.closeCallEvents <- input:
+	default:
+	}
+	return closeErr
 }
 
 func (*fakeRuntime) CanResume(input RuntimeResumeInput) bool {
@@ -6115,6 +6201,8 @@ func (*fakeRuntime) CanResume(input RuntimeResumeInput) bool {
 }
 
 func (f *fakeRuntime) Exec(_ context.Context, input RuntimeExecInput) (RuntimeExecResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.execCalls = append(f.execCalls, input)
 	if f.execErr != nil {
 		return RuntimeExecResult{}, f.execErr
@@ -6147,6 +6235,8 @@ func (f *fakeRuntime) SubmitInteractive(_ context.Context, input RuntimeSubmitIn
 }
 
 func (f *fakeRuntime) UpdateSettings(_ context.Context, input RuntimeUpdateSettingsInput) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	key := input.WorkspaceID + ":" + input.AgentSessionID
 	session, ok := f.sessions[key]
 	if !ok {
@@ -6175,6 +6265,8 @@ func (f *fakeRuntime) UpdateSettings(_ context.Context, input RuntimeUpdateSetti
 }
 
 func (f *fakeRuntime) Resume(_ context.Context, input RuntimeResumeInput) (RuntimeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.resumeCalls = append(f.resumeCalls, input)
 	session := RuntimeSession{
 		ID:                input.AgentSessionID,
@@ -6195,11 +6287,15 @@ func (f *fakeRuntime) Resume(_ context.Context, input RuntimeResumeInput) (Runti
 }
 
 func (f *fakeRuntime) Session(workspaceID string, agentSessionID string) (RuntimeSession, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	session, ok := f.sessions[workspaceID+":"+agentSessionID]
 	return session, ok
 }
 
 func (f *fakeRuntime) SetVisible(_ context.Context, input RuntimeSetVisibleInput) (RuntimeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	key := input.WorkspaceID + ":" + input.AgentSessionID
 	session, ok := f.sessions[key]
 	if !ok {
@@ -6212,6 +6308,8 @@ func (f *fakeRuntime) SetVisible(_ context.Context, input RuntimeSetVisibleInput
 }
 
 func (f *fakeRuntime) SetTitle(_ context.Context, input RuntimeSetTitleInput) (RuntimeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	key := input.WorkspaceID + ":" + input.AgentSessionID
 	session, ok := f.sessions[key]
 	if !ok {
@@ -6224,6 +6322,8 @@ func (f *fakeRuntime) SetTitle(_ context.Context, input RuntimeSetTitleInput) (R
 }
 
 func (f *fakeRuntime) Sessions(workspaceID string) []RuntimeSession {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	result := make([]RuntimeSession, 0)
 	for _, session := range f.sessions {
 		if session.WorkspaceID == workspaceID {
@@ -6296,6 +6396,8 @@ func (f fakeSessionReader) ReconcileStaleTurnOnResume(_ context.Context, session
 }
 
 func (f *fakeRuntime) Start(_ context.Context, input RuntimeStartInput) (RuntimeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.startCalls = append(f.startCalls, input)
 	if f.startErr != nil {
 		return RuntimeSession{}, f.startErr

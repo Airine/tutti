@@ -7,6 +7,7 @@ export const terminalWorkbenchContributionFactory: DesktopWorkbenchContributionF
   {
     id: "workspace-terminal",
     order: 40,
+    requiredRemoteCapability: "terminal",
     create(context) {
       return createWorkspaceTerminalContribution({
         appI18n: context.appI18n,

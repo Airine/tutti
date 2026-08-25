@@ -1,6 +1,5 @@
 import {
   desktopIpcChannels,
-  type DesktopHostOpenAgentWindowInput,
   type DesktopHostWindowCapturePreviewInput
 } from "../../shared/contracts/ipc";
 import { createDesktopWindowAccess } from "../host/desktopWindowAccess";
@@ -8,6 +7,7 @@ import type { WorkspaceLaunch } from "../host/workspaceLaunch";
 import { getDesktopLogger } from "../logging";
 import { registerDesktopIpcHandler } from "./handle";
 import { resolveOwnerWindowFromEvent } from "./ownerWindow";
+import { normalizeDesktopAgentWindowInput } from "./hostWindowInput.ts";
 
 const maxCapturePreviewDimensionPx = 512;
 const capturePreviewTimeoutMs = 2_000;
@@ -15,6 +15,8 @@ let capturePreviewQueue: Promise<void> = Promise.resolve();
 let capturePreviewSequence = 0;
 
 export interface HostWindowIpcDependencies {
+  allowAgentWindows: boolean;
+  allowContentCapture: boolean;
   workspaceLaunch: Pick<WorkspaceLaunch, "showAgentWindow">;
 }
 
@@ -30,6 +32,9 @@ export function registerHostWindowIpc(deps: HostWindowIpcDependencies): void {
   registerDesktopIpcHandler(
     desktopIpcChannels.host.window.capturePreview,
     async (event, input) => {
+      if (!deps.allowContentCapture) {
+        return null;
+      }
       const ownerWindow = resolveOwnerWindowFromEvent(event);
       if (
         !ownerWindow ||
@@ -135,20 +140,22 @@ export function registerHostWindowIpc(deps: HostWindowIpcDependencies): void {
     }
   );
 
-  registerDesktopIpcHandler(
-    desktopIpcChannels.host.window.openAgentWindow,
-    async (event, input) => {
-      const ownerWindow = resolveOwnerWindowFromEvent(event);
-      await deps.workspaceLaunch.showAgentWindow(
-        normalizeAgentWindowInput(input)
-      );
-      if (!ownerWindow || ownerWindow.isDestroyed()) {
-        return;
-      }
+  if (deps.allowAgentWindows) {
+    registerDesktopIpcHandler(
+      desktopIpcChannels.host.window.openAgentWindow,
+      async (event, input) => {
+        const ownerWindow = resolveOwnerWindowFromEvent(event);
+        await deps.workspaceLaunch.showAgentWindow(
+          normalizeDesktopAgentWindowInput(input)
+        );
+        if (!ownerWindow || ownerWindow.isDestroyed()) {
+          return;
+        }
 
-      ownerWindow.minimize();
-    }
-  );
+        ownerWindow.minimize();
+      }
+    );
+  }
 
   registerDesktopIpcHandler(
     desktopIpcChannels.host.window.minimize,
@@ -176,21 +183,6 @@ export function registerHostWindowIpc(deps: HostWindowIpcDependencies): void {
       ownerWindow.setFullScreen(!ownerWindow.isFullScreen());
     }
   );
-}
-
-function normalizeAgentWindowInput(input: DesktopHostOpenAgentWindowInput) {
-  const workspaceID = input.workspaceId.trim();
-  if (!workspaceID) {
-    throw new Error("workspaceId is required to open an agent window");
-  }
-  return {
-    agentSessionID: input.agentSessionId?.trim() || null,
-    agentTargetID: input.agentTargetId?.trim() || null,
-    providerStatusSnapshot: input.providerStatusSnapshot ?? null,
-    providerTargets: input.providerTargets,
-    provider: input.provider?.trim() || null,
-    workspaceID
-  };
 }
 
 function capturePageWithTimeout(

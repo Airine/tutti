@@ -9,9 +9,13 @@ import { NativeTooltipSuppressor } from "./lib/nativeTooltipSuppression";
 import {
   createReactRootErrorLogger,
   createRenderStormTracker,
-  installBrowserCrashLogging
+  installBrowserCrashLogging,
+  resolveRendererDiagnosticConsole
 } from "./lib/reactDiagnostics";
-import { createRendererDiagnosticSink } from "./app/windows/createRendererDiagnosticsContainer";
+import {
+  createRendererDiagnosticsContainer,
+  type RendererDiagnosticSink
+} from "./app/windows/createRendererDiagnosticsContainer";
 import { DesktopToastProvider } from "./lib/toast";
 import { registerDesktopPastedTextMention } from "./features/workspace-agent/services/registerDesktopPastedTextMention";
 import "./style.css";
@@ -26,9 +30,12 @@ if (!root) {
   throw new Error("Renderer root element '#app' was not found.");
 }
 
-const logRendererDiagnostic = createRendererDiagnosticSink();
+const { logRendererDiagnostic, runtimeMode } =
+  createRendererDiagnosticsContainer();
+const diagnosticConsole = resolveRendererDiagnosticConsole(runtimeMode);
 
 installBrowserCrashLogging({
+  console: diagnosticConsole,
   logRendererDiagnostic
 });
 
@@ -40,13 +47,15 @@ const rendererApp =
   );
 const logReactRootError = createReactRootErrorLogger({
   captureOwnerStack: React.captureOwnerStack,
+  console: diagnosticConsole,
   logRendererDiagnostic
 });
 
 function createProfiledRendererApp(
-  logRendererDiagnostic: ReturnType<typeof createRendererDiagnosticSink>
+  logRendererDiagnostic: RendererDiagnosticSink
 ): React.ReactElement {
   const renderStormTracker = createRenderStormTracker({
+    console: diagnosticConsole,
     logRendererDiagnostic
   });
 

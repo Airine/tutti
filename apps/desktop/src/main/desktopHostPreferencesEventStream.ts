@@ -6,10 +6,7 @@ import type { DesktopThemeSource } from "../shared/theme/index.ts";
 import type { DesktopHostPreferencesState } from "./desktopHostPreferences.ts";
 import type { DesktopLogger } from "./logging.ts";
 import type { AppUpdateService } from "./update/appUpdateService.ts";
-import {
-  resolveDesktopBusinessEventStreamUrl,
-  type DesktopDaemonEndpoint
-} from "./transport/paths.ts";
+import type { DesktopBackendRuntime } from "./desktopBackendRuntime.ts";
 
 export interface DesktopHostPreferencesEventStream {
   dispose(): void;
@@ -25,10 +22,10 @@ export interface DesktopHostPreferencesEventStreamDependencies {
 }
 
 export function createDesktopHostPreferencesEventStreamClient(
-  endpoint: DesktopDaemonEndpoint
+  backendRuntime: Pick<DesktopBackendRuntime, "getBusinessEventStreamUrl">
 ): TuttidEventStreamClient {
   return createTuttidEventStreamClient({
-    resolveUrl: () => resolveDesktopBusinessEventStreamUrl(endpoint)
+    resolveUrl: () => backendRuntime.getBusinessEventStreamUrl()
   });
 }
 

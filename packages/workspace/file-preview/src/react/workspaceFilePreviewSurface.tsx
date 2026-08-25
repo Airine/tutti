@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from "react";
+import { useWorkspaceFilePreviewPolicy } from "./workspaceFilePreviewPolicy.tsx";
 
 export type WorkspaceFilePreviewSurfaceState<TEntry> =
   | { status: "empty" }
@@ -53,6 +54,8 @@ export function WorkspaceFilePreviewSurface<TEntry>({
   videoClassName = "block max-h-full max-w-full rounded-[6px] object-contain",
   videoFrameClassName
 }: WorkspaceFilePreviewSurfaceProps<TEntry>): ReactElement {
+  const { allowActiveHtml } = useWorkspaceFilePreviewPolicy();
+
   switch (state.status) {
     case "directory":
       return (
@@ -93,6 +96,15 @@ export function WorkspaceFilePreviewSurface<TEntry>({
         </WorkspaceFilePreviewFrame>
       );
     case "html":
+      if (!allowActiveHtml) {
+        return (
+          <WorkspaceFilePreviewFrame
+            className={joinClassNames(frameClassName, textFrameClassName)}
+          >
+            <pre className={textClassName}>{state.content}</pre>
+          </WorkspaceFilePreviewFrame>
+        );
+      }
       return (
         <WorkspaceFilePreviewFrame
           className={joinClassNames(frameClassName, htmlFrameClassName)}

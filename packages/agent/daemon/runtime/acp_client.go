@@ -17,24 +17,25 @@ import (
 )
 
 type acpClient struct {
-	conn                ProcessConnection
-	stderrMessageMapper acpStderrMessageMapper
-	omitWireVersion     bool
-	nextID              atomic.Int64
-	callMu              sync.Mutex
-	sendMu              sync.Mutex
-	mu                  sync.Mutex
-	pending             map[int64]*acpPendingCall
-	active              *acpActiveHandler
-	handler             acpMessageHandler
-	stderrSink          func([]byte)
-	done                chan struct{}
-	doneErr             error
-	exitCode            *int
-	stderrTail          []byte
-	stdoutTail          []byte
-	stdoutProtocolErrs  int
-	doneOnce            sync.Once
+	conn                   ProcessConnection
+	stderrMessageMapper    acpStderrMessageMapper
+	omitWireVersion        bool
+	nextID                 atomic.Int64
+	callMu                 sync.Mutex
+	sendMu                 sync.Mutex
+	mu                     sync.Mutex
+	pending                map[int64]*acpPendingCall
+	active                 *acpActiveHandler
+	handler                acpMessageHandler
+	stderrSink             func([]byte)
+	done                   chan struct{}
+	doneErr                error
+	exitCode               *int
+	stderrTail             []byte
+	stdoutTail             []byte
+	stdoutProtocolErrs     int
+	suppressRawDiagnostics bool
+	doneOnce               sync.Once
 }
 
 type acpClientDiagnostics struct {
@@ -93,10 +94,11 @@ func (e *acpCallError) AuthRequired() bool {
 
 func newACPClientWithStderrMessageMapper(conn ProcessConnection, mapper acpStderrMessageMapper) *acpClient {
 	c := &acpClient{
-		conn:                conn,
-		stderrMessageMapper: mapper,
-		pending:             make(map[int64]*acpPendingCall),
-		done:                make(chan struct{}),
+		conn:                   conn,
+		stderrMessageMapper:    mapper,
+		suppressRawDiagnostics: processConnectionSuppressesRawDiagnostics(conn),
+		pending:                make(map[int64]*acpPendingCall),
+		done:                   make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
@@ -111,10 +113,11 @@ const (
 // app-server wire format, which omits the "jsonrpc" version header.
 func newAppServerJSONRPCClient(conn ProcessConnection) *acpClient {
 	c := &acpClient{
-		conn:            conn,
-		omitWireVersion: true,
-		pending:         make(map[int64]*acpPendingCall),
-		done:            make(chan struct{}),
+		conn:                   conn,
+		omitWireVersion:        true,
+		suppressRawDiagnostics: processConnectionSuppressesRawDiagnostics(conn),
+		pending:                make(map[int64]*acpPendingCall),
+		done:                   make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
@@ -168,6 +171,14 @@ func (c *acpClient) Diagnostics() acpClientDiagnostics {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.suppressRawDiagnostics {
+		diag := acpClientDiagnostics{}
+		if c.exitCode != nil {
+			exitCode := *c.exitCode
+			diag.ExitCode = &exitCode
+		}
+		return diag
+	}
 	diag := acpClientDiagnostics{
 		StderrTail: strings.TrimSpace(string(c.stderrTail)),
 		StdoutTail: strings.TrimSpace(string(c.stdoutTail)),
@@ -454,11 +465,13 @@ func (c *acpClient) readLoop() {
 		if len(frame.Stdout) == 0 {
 			continue
 		}
-		stdoutTail = append(stdoutTail, frame.Stdout...)
-		if len(stdoutTail) > acpClientOutputTailLimit {
-			stdoutTail = stdoutTail[len(stdoutTail)-acpClientOutputTailLimit:]
+		if !c.suppressRawDiagnostics {
+			stdoutTail = append(stdoutTail, frame.Stdout...)
+			if len(stdoutTail) > acpClientOutputTailLimit {
+				stdoutTail = stdoutTail[len(stdoutTail)-acpClientOutputTailLimit:]
+			}
+			c.setStdoutTail(stdoutTail)
 		}
-		c.setStdoutTail(stdoutTail)
 		pending = append(pending, frame.Stdout...)
 		for {
 			line, rest, ok := bytes.Cut(pending, []byte("\n"))
@@ -501,6 +514,12 @@ func (c *acpClient) dispatchLine(line []byte) {
 		}
 		if benignACPStdoutLine(line) {
 			c.resetStdoutProtocolErrors()
+			if c.suppressRawDiagnostics {
+				slog.Warn("agent session ACP stdout ignored runner provider log line",
+					"event", "agent_session.acp.stdout.provider_log",
+				)
+				return
+			}
 			slog.Warn("agent session ACP stdout ignored provider log line",
 				"event", "agent_session.acp.stdout.provider_log",
 				"message", truncateACPLogValue(string(line), 1200),
@@ -527,91 +546,6 @@ func (c *acpClient) dispatchLine(line []byte) {
 		"error_data", acpErrorData(message.Error),
 	)
 	c.dispatchMessage(message)
-}
-
-func (c *acpClient) resetStdoutProtocolErrors() {
-	c.mu.Lock()
-	c.stdoutProtocolErrs = 0
-	c.mu.Unlock()
-}
-
-func (c *acpClient) recordStdoutProtocolError(kind string, line []byte, cause error) {
-	c.mu.Lock()
-	c.stdoutProtocolErrs++
-	count := c.stdoutProtocolErrs
-	stdoutTail := strings.TrimSpace(string(c.stdoutTail))
-	stderrTail := strings.TrimSpace(string(c.stderrTail))
-	c.mu.Unlock()
-
-	message := truncateACPLogValue(string(line), 1200)
-	if count < acpClientStdoutProtocolErrorLimit {
-		slog.Warn("agent session ACP stdout ignored malformed protocol line",
-			"event", "agent_session.acp.stdout.protocol_line_ignored",
-			"kind", kind,
-			"consecutive_count", count,
-			"limit", acpClientStdoutProtocolErrorLimit,
-			"message", message,
-			"error", acpProtocolErrorMessage(cause),
-		)
-		return
-	}
-
-	errText := fmt.Sprintf("invalid acp stdout protocol after %d consecutive malformed lines: %s", count, kind)
-	if cause != nil {
-		errText += ": " + cause.Error()
-	}
-	errText += ": " + message
-	if stdoutTail != "" {
-		errText += "; stdout tail: " + truncateACPLogValue(stdoutTail, 1200)
-	}
-	if stderrTail != "" {
-		errText += "; stderr tail: " + truncateACPLogValue(stderrTail, 1200)
-	}
-	c.finish(errors.New(errText))
-}
-
-func acpProtocolErrorMessage(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
-func benignACPStdoutLine(line []byte) bool {
-	text := strings.TrimSpace(string(line))
-	if text == "" {
-		return true
-	}
-	lower := strings.ToLower(text)
-	prefixes := []string{
-		"warn ",
-		"warn:",
-		"warning ",
-		"warning:",
-		"[warn]",
-		"[warning]",
-		"npm warn",
-		"info ",
-		"info:",
-		"[info]",
-		"debug ",
-		"debug:",
-		"[debug]",
-		"trace ",
-		"trace:",
-		"[trace]",
-		"(node:",
-		"experimentalwarning:",
-		"codex ",
-		"codex-",
-		"claude ",
-	}
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(lower, prefix) {
-			return true
-		}
-	}
-	return strings.Contains(lower, "deprecated")
 }
 
 func (c *acpClient) dispatchMessage(message acpMessage) {

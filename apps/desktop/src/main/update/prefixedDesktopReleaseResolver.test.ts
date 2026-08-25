@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  compareDesktopVersions,
   createGitHubPrefixedDesktopReleaseResolver,
   parseDesktopVersion,
   stripDesktopReleaseTagPrefix
@@ -11,6 +12,27 @@ test("stripDesktopReleaseTagPrefix removes the desktop tag prefix", () => {
     stripDesktopReleaseTagPrefix("tutti-desktop-v0.0.1-rc.18"),
     "0.0.1-rc.18"
   );
+});
+
+test("desktop version parser enforces canonical safe SemVer numbers", () => {
+  for (const value of [
+    "01.0.0",
+    "1.01.0",
+    "1.0.01",
+    "1.0.0-01",
+    "9007199254740992.0.0"
+  ]) {
+    assert.equal(parseDesktopVersion(value), null, value);
+  }
+});
+
+test("desktop prerelease comparison uses SemVer ASCII ordering", () => {
+  const upper = parseDesktopVersion("1.0.0-A");
+  const lower = parseDesktopVersion("1.0.0-a");
+  assert.ok(upper);
+  assert.ok(lower);
+  assert.equal(compareDesktopVersions(upper, lower) < 0, true);
+  assert.equal(compareDesktopVersions(lower, upper) > 0, true);
 });
 
 test("parseDesktopVersion accepts prefixed desktop release tags", () => {

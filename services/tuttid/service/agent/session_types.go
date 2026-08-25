@@ -25,6 +25,9 @@ type Service struct {
 	MessageReader                 MessageReader
 	ExternalImportStore           agentactivitybiz.Repository
 	SessionDirectoryAllocator     SessionDirectoryAllocator
+	SessionCWDResolver            SessionCWDResolver
+	SessionAccessPolicy           *FixedAssignmentSessionAccessPolicy
+	SessionFeaturePolicy          *FixedAssignmentSessionFeaturePolicy
 	PromptAttachmentStore         PromptAttachmentStore
 	RuntimePreparer               agentsidecarservice.Preparer
 	CapabilityLister              ComposerCapabilityLister
@@ -32,6 +35,7 @@ type Service struct {
 	CapabilityCatalogCacheTTL     time.Duration
 	LiveModelCacheTTL             time.Duration
 	LiveModelDiscoveryDeleteDelay time.Duration
+	gitExecutionBackend           GitExecutionBackend
 	skillOptionsCache             *composerSkillOptionsCache
 	providerAvailabilityCache     *providerAvailabilityCache
 	capabilityCatalogCache        *composerCapabilityCatalogCache
@@ -70,6 +74,20 @@ type RuntimeController interface {
 
 type SessionDirectoryAllocator interface {
 	CreateSessionDirectory(context.Context) (string, error)
+}
+
+// SessionCWDResolver maps a client-supplied working directory into the
+// workspace's execution namespace. Remote/fixed-assignment implementations
+// must return a logical path rather than a daemon-host filesystem path.
+type SessionCWDResolver interface {
+	ResolveSessionCWD(context.Context, string, string) (string, error)
+}
+
+// FixedAssignmentSessionCWDResolver marks resolvers that enforce one immutable
+// assignment root and return only its logical execution namespace.
+type FixedAssignmentSessionCWDResolver interface {
+	SessionCWDResolver
+	FixedAssignmentSessionCWDResolver()
 }
 
 type AgentTargetStore interface {
@@ -523,6 +541,10 @@ type PromptContentBlock struct {
 	AttachmentID string `json:"attachmentId,omitempty"`
 	Name         string `json:"name,omitempty"`
 	Path         string `json:"path,omitempty"`
+	// decodedImageData is populated only by service normalization so inline
+	// base64 is decoded and size-checked once before runtime side effects. It is
+	// never serialized or forwarded to the provider runtime.
+	decodedImageData []byte
 }
 
 type PromptAttachment struct {

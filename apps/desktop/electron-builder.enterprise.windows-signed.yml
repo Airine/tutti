@@ -1,0 +1,15 @@
+extends: ./electron-builder.enterprise.yml
+
+forceCodeSigning: true
+
+directories:
+  output: dist-enterprise-signed
+
+win:
+  target:
+    - nsis
+  verifyUpdateCodeSignature: true
+  signtoolOptions:
+    signingHashAlgorithms:
+      - sha256
+    rfc3161TimeStampServer: https://timestamp.digicert.com

@@ -11,11 +11,13 @@ import { createWorkspaceWorkbenchHostInputWithDockEntries } from "./workspaceWor
 
 test("createWorkspaceWorkbenchHostInputWithDockEntries updates dock entries without replacing host config references", () => {
   const contributions = [{ id: "workspace-app-center" }];
+  const dispose = () => undefined;
   const prepareHostClose = async () => true;
   const snapshotRepository =
     {} as WorkspaceWorkbenchHostInput["snapshotRepository"];
   const baseHostInput: WorkspaceWorkbenchHostInput = {
     contributions,
+    dispose,
     prepareHostClose,
     snapshotRepository,
     workspaceId: "workspace-1"
@@ -35,6 +37,8 @@ test("createWorkspaceWorkbenchHostInputWithDockEntries updates dock entries with
   assert.notEqual(firstHostInput, secondHostInput);
   assert.equal(firstHostInput.contributions, contributions);
   assert.equal(secondHostInput.contributions, contributions);
+  assert.equal(firstHostInput.dispose, dispose);
+  assert.equal(secondHostInput.dispose, dispose);
   assert.equal(firstHostInput.prepareHostClose, prepareHostClose);
   assert.equal(secondHostInput.prepareHostClose, prepareHostClose);
   assert.equal(firstHostInput.snapshotRepository, snapshotRepository);

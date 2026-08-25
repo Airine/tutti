@@ -226,6 +226,7 @@ type Service struct {
 	ExternalAgentRegistry       externalagentregistry.Store
 	ManagedRuntime              managedruntime.Resolver
 	AnalyticsReporter           reporterservice.Reporter
+	RuntimeMutationPolicy       RuntimeMutationPolicy
 	// RunOutcomes lets a runtime auth failure override a stale "logged in" marker
 	// so the dock/wizard surface that login dropped. Shared pointer across copies.
 	RunOutcomes *RunOutcomeStore
@@ -279,7 +280,7 @@ func (s Service) List(ctx context.Context, input ListInput) (Snapshot, error) {
 		installing := make([]bool, len(statuses))
 		anyNeedsNetwork := false
 		for i := range statuses {
-			installing[i] = providerInstallInFlight(statuses[i].Provider)
+			installing[i] = s.runtimeInstallInFlight(statuses[i].Provider)
 			if !installing[i] {
 				anyNeedsNetwork = true
 			}
@@ -303,7 +304,7 @@ func (s Service) List(ctx context.Context, input ListInput) (Snapshot, error) {
 		}
 	}
 	for i := range statuses {
-		statuses[i].ActiveAction = activeActionForProvider(statuses[i].Provider)
+		statuses[i].ActiveAction = s.projectActiveAction(statuses[i].Provider)
 	}
 
 	return Snapshot{
@@ -399,6 +400,9 @@ func (s Service) probeAdapterRuntimeCommand(
 }
 
 func (s Service) RunAction(ctx context.Context, input RunActionInput) (RunActionResult, error) {
+	if input.ActionID == ActionInstall && !s.runtimeMutationAllowed() {
+		return RunActionResult{}, ErrRuntimeMutationDisabled
+	}
 	now := s.now()
 	specs, err := s.selectProviderSpecs(ctx, []string{input.Provider}, false)
 	if err != nil {
@@ -653,6 +657,7 @@ func (s Service) statusForSpec(ctx context.Context, spec ProviderSpec, now time.
 			}
 		}
 	}
+	actions = s.projectProviderActions(actions)
 
 	status := ProviderStatus{
 		Provider:     spec.Provider,
@@ -672,7 +677,7 @@ func (s Service) statusForSpec(ctx context.Context, spec ProviderSpec, now time.
 		Auth:    auth,
 		Actions: actions,
 	}
-	status.ActiveAction = activeActionForProvider(spec.Provider)
+	status.ActiveAction = s.projectActiveAction(spec.Provider)
 	if status.ActiveAction != nil {
 		bytes, lines := activeActionOutputStats(status.ActiveAction.Stdout)
 		slog.Info(

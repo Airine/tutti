@@ -12,6 +12,7 @@ import type {
 } from "@tutti-os/client-tuttid-ts";
 import type { I18nRuntime } from "@tutti-os/ui-i18n-runtime";
 import type { DesktopLocale } from "@shared/i18n";
+import type { DesktopRuntimeMode } from "@shared/contracts/ipc";
 import issueManagerDockIconUrl from "@tutti-os/workspace-issue-manager/assets/workspace-dock-task.png";
 import {
   createIssueManagerDockIconImage,
@@ -68,6 +69,7 @@ export function createWorkspaceIssueManagerContribution(input: {
   providerTargets?: readonly AgentGUIProviderTarget[];
   richTextAtService: IDesktopRichTextAtService;
   runtimeApi: DesktopRuntimeApi;
+  runtimeMode: DesktopRuntimeMode;
   reporterService?: Pick<IReporterService, "trackEvents">;
   workspaceAgentActivityService: IWorkspaceAgentActivityService;
   workspaceAgentPromptSessionService: WorkspaceAgentPromptSessionService;
@@ -131,6 +133,8 @@ export function createWorkspaceIssueManagerContribution(input: {
             return true;
           },
           openBrowserUrl: requestWorkspaceBrowserLaunch,
+          remoteCapabilities: [],
+          runtimeMode: input.runtimeMode,
           workspaceId: input.workspaceId
         });
       }
@@ -144,6 +148,8 @@ export function createWorkspaceIssueManagerContribution(input: {
         workspaceId: input.workspaceId
       }),
     reporterService: input.reporterService,
+    runtimeApi: input.runtimeApi,
+    runtimeMode: input.runtimeMode,
     workspaceUserProjectService: input.workspaceUserProjectService,
     workspaceId: input.workspaceId
   });
@@ -206,6 +212,8 @@ export function createWorkspaceIssueManagerContribution(input: {
                 return true;
               },
               openBrowserUrl: requestWorkspaceBrowserLaunch,
+              remoteCapabilities: [],
+              runtimeMode: input.runtimeMode,
               workspaceId: input.workspaceId
             });
           },

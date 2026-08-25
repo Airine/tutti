@@ -1,0 +1,11 @@
+{
+  "name": "@tutti-os/sim-agent-runtime",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "0.81.1",
+    "@openai/codex": "0.144.5",
+    "@zed-industries/claude-agent-acp": "0.23.1",
+    "pi-acp": "0.0.31"
+  }
+}

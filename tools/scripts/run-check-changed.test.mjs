@@ -8,6 +8,33 @@ import {
   runLanes,
   selectExistingLintFiles
 } from "./run-check-changed.mjs";
+import { listWorkspacePackageManifestPaths } from "./workspace-package-manifests.mjs";
+
+test("workspace package discovery includes untracked manifests and skips deleted tracked paths", () => {
+  const calls = [];
+  const paths = listWorkspacePackageManifestPaths({
+    pathExists(path) {
+      return !path.endsWith("packages/old/package.json");
+    },
+    runGit(command, args, options) {
+      calls.push({ args, command, options });
+      return {
+        status: 0,
+        stdout:
+          "packages/old/package.json\npackages/new/package.json\npackages/new/package.json\n"
+      };
+    },
+    workspaceRoot: "/workspace"
+  });
+
+  assert.deepEqual(paths, ["packages/new/package.json"]);
+  assert.deepEqual(calls[0]?.args.slice(0, 4), [
+    "ls-files",
+    "--cached",
+    "--others",
+    "--exclude-standard"
+  ]);
+});
 
 test("selectExistingLintFiles drops deleted lint targets", () => {
   const changedFiles = [

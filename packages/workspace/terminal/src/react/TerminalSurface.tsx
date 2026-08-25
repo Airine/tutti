@@ -114,7 +114,7 @@ export function TerminalSurface({
       theme
     });
     runtimeRef.current = runtime;
-    runtime.syncOutput(state.rawOutput, state.contentEpoch);
+    runtime.syncOutput(state.rawOutput, state.contentEpoch, state.outputChunks);
     runtime.focus();
 
     return () => {
@@ -124,15 +124,25 @@ export function TerminalSurface({
         runtimeRef.current = null;
       }
     };
-  }, [controller, nodeId, sessionId, surfaceDiagnostics]);
+  }, [
+    controller,
+    nodeId,
+    sessionId,
+    state.byteContinuityEpoch,
+    surfaceDiagnostics
+  ]);
 
   useEffect(() => {
     runtimeRef.current?.setTheme(theme);
   }, [theme]);
 
   useEffect(() => {
-    runtimeRef.current?.syncOutput(state.rawOutput, state.contentEpoch);
-  }, [state.contentEpoch, state.rawOutput]);
+    runtimeRef.current?.syncOutput(
+      state.rawOutput,
+      state.contentEpoch,
+      state.outputChunks
+    );
+  }, [state.contentEpoch, state.outputChunks, state.rawOutput]);
 
   const writeInput = (data: string) => {
     controller.write(data);

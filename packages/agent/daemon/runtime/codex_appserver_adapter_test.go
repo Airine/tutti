@@ -38,6 +38,19 @@ type scriptedAppServerTransport struct {
 	conn  *scriptedAppServerConnection
 }
 
+type scriptedRunnerBackedAppServerTransport struct {
+	*scriptedAppServerTransport
+}
+
+func (*scriptedRunnerBackedAppServerTransport) Attach(
+	context.Context,
+	ProcessAttachSpec,
+) (DurableProcessConnection, error) {
+	return nil, errors.New("scripted runner attach is not implemented")
+}
+
+func (*scriptedRunnerBackedAppServerTransport) runnerBackedProcessTransport() {}
+
 func newScriptedAppServerTransport() *scriptedAppServerTransport {
 	return &scriptedAppServerTransport{conn: newScriptedAppServerConnection()}
 }
@@ -67,35 +80,45 @@ type scriptedAppServerConnection struct {
 	accountReadError             bool
 	turnStatus                   string // completed (default) | failed | interrupted
 	turnError                    map[string]any
-	holdTurn                     bool              // do not finish the turn until released
-	steeredTurnStart             bool              // turn/start returns a queued stub turn (input steered into the running turn): no turn/started, no auto-completion
-	ignoreInterrupt              bool              // ack turn/interrupt but never complete the turn (wedged codex)
-	hangInterrupt                bool              // never even acknowledge the turn/interrupt RPC (fully wedged codex)
-	interruptTurnIDMismatch      string            // reject the first turn/interrupt with "expected active turn id X but found <this>"; a retry against the reported id succeeds
-	interruptAttempts            []string          // turnId requested on every turn/interrupt call, in order
-	childNicknames               map[string]string // thread/read agentNickname responses by threadId
-	turnStartEntered             chan struct{}
-	turnStartRelease             chan struct{}
-	threadName                   string
-	commandApproval              bool
-	userInputRequest             bool
-	compactSilent                bool          // stream turn/started+turn/completed for /compact but no contextCompaction item notifications
-	reviewInline                 bool          // stream review output as inline reasoning/command items
-	reviewInlineSummaryDelta     bool          // stream review reasoning via summaryTextDelta with empty completed summary
-	reviewHang                   bool          // respond to review/start but never complete the turn
-	foreignThreadNoise           bool          // emit subagent/foreign thread notifications during a parent turn
-	reviewStartEntered           chan struct{} // closed once review/start has responded
-	approvalResponse             map[string]any
-	goal                         map[string]any
-	goalStartsTurn               bool
-	goalTurnsStarted             int
-	goalCompletionAfterTurns     int
-	goalTurnFailAtTurn           int // goal-driven turn number (1-based) that settles as "failed" instead of "completed"
-	goalCleared                  bool
-	replayTokenUsageOnResume     bool // mirror real codex: emit token usage during thread/resume
-	threadResumeError            bool // fail thread/resume with an RPC error
-	closeOnce                    sync.Once
-	closeCount                   int
+	holdTurn                     bool // do not finish the turn until released
+	// turnNotificationsBeforeResponse forces the valid ordering where the
+	// complete notification stream is dispatched before the turn/start RPC
+	// response waiter runs.
+	turnNotificationsBeforeResponse bool
+	steeredTurnStart                bool     // turn/start returns a queued stub turn (input steered into the running turn): no turn/started, no auto-completion
+	ignoreInterrupt                 bool     // ack turn/interrupt but never complete the turn (wedged codex)
+	hangInterrupt                   bool     // never even acknowledge the turn/interrupt RPC (fully wedged codex)
+	interruptTurnIDMismatch         string   // reject the first turn/interrupt with "expected active turn id X but found <this>"; a retry against the reported id succeeds
+	interruptAttempts               []string // turnId requested on every turn/interrupt call, in order
+	turnInterruptRequests           chan map[string]any
+	childNicknames                  map[string]string // thread/read agentNickname responses by threadId
+	turnStartEntered                chan struct{}
+	turnStartRelease                chan struct{}
+	threadName                      string
+	commandApproval                 bool
+	userInputRequest                bool
+	compactSilent                   bool          // stream turn/started+turn/completed for /compact but no contextCompaction item notifications
+	reviewInline                    bool          // stream review output as inline reasoning/command items
+	reviewInlineSummaryDelta        bool          // stream review reasoning via summaryTextDelta with empty completed summary
+	reviewHang                      bool          // respond to review/start but never complete the turn
+	foreignThreadNoise              bool          // emit subagent/foreign thread notifications during a parent turn
+	reviewStartEntered              chan struct{} // closed once review/start has responded
+	approvalResponse                map[string]any
+	goal                            map[string]any
+	goalStartsTurn                  bool
+	goalTurnsStarted                int
+	goalCompletionAfterTurns        int
+	goalTurnFailAtTurn              int // goal-driven turn number (1-based) that settles as "failed" instead of "completed"
+	// goalNotificationsBeforeResponse forces the app-server-valid ordering
+	// where a goal-driven turn settles before the goal/set response waiter is
+	// scheduled. It deterministically covers the session-goal projection race
+	// that otherwise only appeared under parallel/race-test load.
+	goalNotificationsBeforeResponse bool
+	goalCleared                     bool
+	replayTokenUsageOnResume        bool // mirror real codex: emit token usage during thread/resume
+	threadResumeError               bool // fail thread/resume with an RPC error
+	closeOnce                       sync.Once
+	closeCount                      int
 }
 
 func (c *scriptedAppServerConnection) sendJSON(value map[string]any) {
@@ -315,6 +338,7 @@ func (c *scriptedAppServerConnection) Send(data []byte) error {
 		case appServerMethodTurnStart:
 			c.mu.Lock()
 			hold := c.holdTurn
+			notificationsBeforeResponse := c.turnNotificationsBeforeResponse
 			steered := c.steeredTurnStart
 			approval := c.commandApproval
 			userInput := c.userInputRequest
@@ -346,14 +370,21 @@ func (c *scriptedAppServerConnection) Send(data []byte) error {
 				})
 				continue
 			}
-			// Mirror the real app-server: the RPC responds immediately with
-			// the inProgress turn; output streams as notifications.
-			c.sendJSON(map[string]any{
-				"id": message.ID,
-				"result": map[string]any{
-					"turn": map[string]any{"id": "turn-1", "status": "inProgress", "items": []any{}},
-				},
-			})
+			// Mirror the real app-server: the RPC normally responds immediately
+			// with the inProgress turn, while output streams as notifications.
+			// A valid fast-server ordering can dispatch the notifications first;
+			// tests opt into that ordering to pin response/terminal races.
+			respond := func() {
+				c.sendJSON(map[string]any{
+					"id": message.ID,
+					"result": map[string]any{
+						"turn": map[string]any{"id": "turn-1", "status": "inProgress", "items": []any{}},
+					},
+				})
+			}
+			if !notificationsBeforeResponse {
+				respond()
+			}
 			c.notify(appServerNotifyTurnStarted, map[string]any{
 				"threadId": "codex-thread-1",
 				"turn":     map[string]any{"id": "turn-1", "status": "inProgress", "items": []any{}},
@@ -479,9 +510,15 @@ func (c *scriptedAppServerConnection) Send(data []byte) error {
 				"threadId": "codex-thread-1", "threadName": threadName,
 			})
 			if hold {
+				if notificationsBeforeResponse {
+					respond()
+				}
 				continue
 			}
 			c.completePendingTurn()
+			if notificationsBeforeResponse {
+				respond()
+			}
 		case appServerMethodThreadRead:
 			c.mu.Lock()
 			nickname := c.childNicknames[asString(message.Params["threadId"])]
@@ -497,9 +534,14 @@ func (c *scriptedAppServerConnection) Send(data []byte) error {
 			ignore := c.ignoreInterrupt
 			hang := c.hangInterrupt
 			mismatchTurnID := c.interruptTurnIDMismatch
+			requestedThreadID := asString(message.Params["threadId"])
 			requestedTurnID := asString(message.Params["turnId"])
 			c.interruptAttempts = append(c.interruptAttempts, requestedTurnID)
+			interruptRequests := c.turnInterruptRequests
 			c.mu.Unlock()
+			if interruptRequests != nil {
+				interruptRequests <- clonePayload(message.Params)
+			}
 			if hang {
 				// Fully wedged codex: never even acknowledge the interrupt RPC.
 				continue
@@ -525,6 +567,12 @@ func (c *scriptedAppServerConnection) Send(data []byte) error {
 			c.sendJSON(map[string]any{"id": message.ID, "result": map[string]any{}})
 			if ignore {
 				// Wedged codex: it acks the interrupt but never completes the turn.
+				continue
+			}
+			if requestedThreadID != "codex-thread-1" {
+				// A linked child's interrupt must not settle the parent turn. The
+				// child completion would be routed on its own thread in production;
+				// this fixture only needs to acknowledge the startup interrupt.
 				continue
 			}
 			c.completePendingTurn()
@@ -561,6 +609,7 @@ func (c *scriptedAppServerConnection) Send(data []byte) error {
 			c.mu.Lock()
 			previousGoal := clonePayload(c.goal)
 			goalStartsTurn := c.goalStartsTurn
+			goalNotificationsBeforeResponse := c.goalNotificationsBeforeResponse
 			goalTurnNumber := c.goalTurnsStarted
 			if goalStartsTurn && strings.TrimSpace(asString(message.Params["objective"])) != "" {
 				c.goalTurnsStarted++
@@ -587,10 +636,15 @@ func (c *scriptedAppServerConnection) Send(data []byte) error {
 			}
 			c.goal = clonePayload(goal)
 			c.mu.Unlock()
-			c.sendJSON(map[string]any{
-				"id":     message.ID,
-				"result": map[string]any{"goal": goal},
-			})
+			respond := func() {
+				c.sendJSON(map[string]any{
+					"id":     message.ID,
+					"result": map[string]any{"goal": goal},
+				})
+			}
+			if !goalNotificationsBeforeResponse {
+				respond()
+			}
 			if goalStartsTurn && goalTurnNumber > 0 {
 				turnID := fmt.Sprintf("turn-goal-%d", goalTurnNumber)
 				itemID := fmt.Sprintf("item-goal-%d", goalTurnNumber)
@@ -619,6 +673,9 @@ func (c *scriptedAppServerConnection) Send(data []byte) error {
 							"error":  map[string]any{"message": "transient tool failure"},
 						},
 					})
+					if goalNotificationsBeforeResponse {
+						respond()
+					}
 					continue
 				}
 				c.notify(appServerNotifyAgentMessageDelta, map[string]any{
@@ -634,6 +691,9 @@ func (c *scriptedAppServerConnection) Send(data []byte) error {
 						},
 					},
 				})
+			}
+			if goalNotificationsBeforeResponse {
+				respond()
 			}
 		case appServerMethodThreadGoalGet:
 			c.mu.Lock()
@@ -843,6 +903,35 @@ func TestCodexAppServerAdapterStartCreatesThread(t *testing.T) {
 	state := adapter.SessionState(testAppServerSession())
 	if state.AuthState != "authenticated" {
 		t.Fatalf("auth state = %q, want authenticated", state.AuthState)
+	}
+}
+
+func TestCodexAppServerAdapterRunnerTransportPreservesExactLogicalCWD(t *testing.T) {
+	t.Parallel()
+
+	scripted := newScriptedAppServerTransport()
+	transport := &scriptedRunnerBackedAppServerTransport{
+		scriptedAppServerTransport: scripted,
+	}
+	adapter := NewCodexAppServerAdapter(transport)
+	adapter.hostRuntimeDiscoveryDisabled = true
+	session := testAppServerSession()
+	session.RoomID = "assignment-1"
+	session.CWD = "/workspace/assignment-1/repo"
+
+	events, err := adapter.Start(context.Background(), session)
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if len(events) != 1 || events[0].Type != activityshared.EventSessionStarted {
+		t.Fatalf("Start() events = %#v, want session.started", events)
+	}
+	if len(scripted.specs) != 1 || scripted.specs[0].CWD != session.CWD {
+		t.Fatalf("runner process specs = %#v, want exact CWD %q", scripted.specs, session.CWD)
+	}
+	threadStart := appServerRequestParams(t, scripted.conn, appServerMethodThreadStart)
+	if got := asString(threadStart["cwd"]); got != session.CWD {
+		t.Fatalf("thread/start cwd = %q, want exact CWD %q", got, session.CWD)
 	}
 }
 
@@ -1077,6 +1166,32 @@ func TestCodexAppServerAdapterResume(t *testing.T) {
 	}
 	if !adapter.CanResume(session) {
 		t.Fatalf("CanResume = false, want true")
+	}
+}
+
+func TestCodexAppServerAdapterRunnerResumePreservesExactLogicalCWD(t *testing.T) {
+	t.Parallel()
+
+	scripted := newScriptedAppServerTransport()
+	transport := &scriptedRunnerBackedAppServerTransport{
+		scriptedAppServerTransport: scripted,
+	}
+	adapter := NewCodexAppServerAdapter(transport)
+	adapter.hostRuntimeDiscoveryDisabled = true
+	session := testAppServerSession()
+	session.RoomID = "assignment-1"
+	session.CWD = "/workspace/assignment-1/repo"
+	session.ProviderSessionID = "codex-thread-1"
+
+	if err := adapter.Resume(context.Background(), session); err != nil {
+		t.Fatalf("Resume() error = %v", err)
+	}
+	if len(scripted.specs) != 1 || scripted.specs[0].CWD != session.CWD {
+		t.Fatalf("runner resume process specs = %#v, want exact CWD %q", scripted.specs, session.CWD)
+	}
+	threadResume := appServerRequestParams(t, scripted.conn, appServerMethodThreadResume)
+	if got := asString(threadResume["cwd"]); got != session.CWD {
+		t.Fatalf("thread/resume cwd = %q, want exact CWD %q", got, session.CWD)
 	}
 }
 
@@ -1808,27 +1923,43 @@ func TestCodexAppServerAdapterCancelInterruptsLinkedChildThreads(t *testing.T) {
 
 	adapter, transport, session := startedAppServerAdapter(t)
 	transport.conn.holdTurn = true
+	transport.conn.turnInterruptRequests = make(chan map[string]any, 8)
 	adapter.rememberAppServerChildThreads(session.AgentSessionID, "codex-thread-1", map[string]any{
 		"type":              "collabAgentToolCall",
 		"id":                "spawn-child-1",
 		"receiverThreadIds": []any{"child-thread-1", "child-thread-2"},
 	})
 
-	execDone := make(chan []activityshared.Event, 1)
-	go func() {
-		events, _ := adapter.Exec(context.Background(), session, []PromptContentBlock{{
-			Type: "text", Text: "long parent task",
-		}}, "", "turn-local-1", nil, nil)
-		execDone <- events
-	}()
-
-	waitForCondition(t, func() bool {
-		return adapter.sessionActiveTurnID(session.AgentSessionID) == "turn-1"
-	})
-	cancelEvents, err := adapter.Cancel(context.Background(), session, "user requested")
-	if err != nil {
-		t.Fatalf("Cancel: %v", err)
+	type cancelResult struct {
+		events []activityshared.Event
+		err    error
 	}
+	cancelDone := make(chan cancelResult, 1)
+	var cancelOnce sync.Once
+	// Run Exec synchronously so t.Parallel scheduler load cannot starve a
+	// just-created goroutine before turn/start. Provider stream events are
+	// emitted only after turn/started has bound and confirmed the provider id;
+	// that callback is the exact barrier for starting the concurrent Cancel.
+	if _, err := adapter.Exec(context.Background(), session, []PromptContentBlock{{
+		Type: "text", Text: "long parent task",
+	}}, "", "turn-local-1", func([]activityshared.Event) {
+		if adapter.sessionActiveTurnID(session.AgentSessionID) != "turn-1" {
+			return
+		}
+		cancelOnce.Do(func() {
+			go func() {
+				events, err := adapter.Cancel(context.Background(), session, "user requested")
+				cancelDone <- cancelResult{events: events, err: err}
+			}()
+		})
+	}, nil); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	canceled := <-cancelDone
+	if canceled.err != nil {
+		t.Fatalf("Cancel: %v", canceled.err)
+	}
+	cancelEvents := canceled.events
 	if len(cancelEvents) != 2 {
 		t.Fatalf("cancel child events = %#v, want two canceled markers", cancelEvents)
 	}
@@ -1846,10 +1977,10 @@ func TestCodexAppServerAdapterCancelInterruptsLinkedChildThreads(t *testing.T) {
 			t.Fatalf("cancel child event turn id = %q, want turn-1", event.Payload.TurnID)
 		}
 	}
-	waitForCondition(t, func() bool {
-		return len(appServerRequestParamsList(t, transport.conn, appServerMethodTurnInterrupt)) == 3
-	})
-	requests := appServerRequestParamsList(t, transport.conn, appServerMethodTurnInterrupt)
+	requests := make([]map[string]any, 0, 3)
+	for range 3 {
+		requests = append(requests, <-transport.conn.turnInterruptRequests)
+	}
 	byThread := map[string]map[string]any{}
 	for _, request := range requests {
 		byThread[asString(request["threadId"])] = request
@@ -1861,17 +1992,13 @@ func TestCodexAppServerAdapterCancelInterruptsLinkedChildThreads(t *testing.T) {
 		asString(byThread["child-thread-2"]["turnId"]) != "" {
 		t.Fatalf("child interrupt requests = %#v, want empty turnId startup interrupts", requests)
 	}
-	select {
-	case <-execDone:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("Exec did not finish after interrupt")
-	}
 }
 
 func TestCodexAppServerAdapterCancelAfterTurnCompletedStillMarksChildrenCanceled(t *testing.T) {
 	t.Parallel()
 
 	adapter, transport, session := startedAppServerAdapter(t)
+	transport.conn.turnNotificationsBeforeResponse = true
 	adapter.rememberAppServerChildThreads(session.AgentSessionID, "codex-thread-1", map[string]any{
 		"type":              "collabAgentToolCall",
 		"id":                "spawn-child-1",
@@ -1885,9 +2012,6 @@ func TestCodexAppServerAdapterCancelAfterTurnCompletedStillMarksChildrenCanceled
 	}}, "", "turn-local-1", nil, nil); err != nil {
 		t.Fatalf("Exec: %v", err)
 	}
-	waitForCondition(t, func() bool {
-		return adapter.sessionActiveTurnID(session.AgentSessionID) == ""
-	})
 	if got := adapter.sessionActiveTurnID(session.AgentSessionID); got != "" {
 		t.Fatalf("active turn id after completion = %q, want empty", got)
 	}
@@ -3030,13 +3154,28 @@ func TestCodexAppServerAdapterGoalContinuesAfterMidGoalTurnFailure(t *testing.T)
 	transport.conn.goalStartsTurn = true
 	transport.conn.goalTurnFailAtTurn = 2
 	transport.conn.goalCompletionAfterTurns = 3
+	transport.conn.goalNotificationsBeforeResponse = true
 
-	var sinkMu sync.Mutex
-	sinkEvents := []activityshared.Event{}
+	failedSettled := make(chan struct{}, 1)
+	goalCompleted := make(chan struct{}, 1)
 	adapter.SetSessionEventSink(func(_ string, events []activityshared.Event) {
-		sinkMu.Lock()
-		defer sinkMu.Unlock()
-		sinkEvents = append(sinkEvents, events...)
+		for _, event := range events {
+			if event.Type == activityshared.EventTurnFailed {
+				select {
+				case failedSettled <- struct{}{}:
+				default:
+				}
+			}
+			if event.Type == activityshared.EventMessageAppended &&
+				event.Payload.Role == activityshared.MessageRoleAssistant &&
+				event.Payload.Metadata["streamState"] == messageStreamStateCompleted &&
+				event.Payload.Content == "Goal complete." {
+				select {
+				case goalCompleted <- struct{}{}:
+				default:
+				}
+			}
+		}
 	})
 
 	events, err := adapter.Exec(context.Background(), session, []PromptContentBlock{{
@@ -3053,46 +3192,18 @@ func TestCodexAppServerAdapterGoalContinuesAfterMidGoalTurnFailure(t *testing.T)
 	// fix, finalizeSettledTurn only nudged on a clean completion, so this
 	// failed settle would never schedule a continuation and the goal would
 	// hang here forever.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		sinkMu.Lock()
-		failedSeen := false
-		for _, event := range sinkEvents {
-			if event.Type == activityshared.EventTurnFailed {
-				failedSeen = true
-			}
-		}
-		sinkMu.Unlock()
-		if failedSeen {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("adopted continuation turn did not settle failed")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-failedSettled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("adopted continuation turn did not settle failed")
 	}
 
 	// The nudge must still fire after the failed settle and drive the goal to
 	// its third, successful turn.
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		sinkMu.Lock()
-		adoptedCompleted := ""
-		for _, event := range sinkEvents {
-			if event.Type == activityshared.EventMessageAppended &&
-				event.Payload.Role == activityshared.MessageRoleAssistant &&
-				event.Payload.Metadata["streamState"] == messageStreamStateCompleted {
-				adoptedCompleted = event.Payload.Content
-			}
-		}
-		sinkMu.Unlock()
-		if adoptedCompleted == "Goal complete." {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("goal did not continue past the failed turn to completion")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-goalCompleted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("goal did not continue past the failed turn to completion")
 	}
 
 	// initial /goal (turn 1) + nudge after turn 1 (turn 2, fails) + nudge
@@ -3645,6 +3756,50 @@ func TestCodexAppServerAdapterStartRestoresGoal(t *testing.T) {
 	goalGet := appServerRequestParams(t, transport.conn, appServerMethodThreadGoalGet)
 	if asString(goalGet["threadId"]) != "codex-thread-1" {
 		t.Fatalf("goal/get params = %#v", goalGet)
+	}
+}
+
+// Startup goal restoration is a background NoHandler RPC. Its response may
+// be scheduled after a newer banner control response, so the captured goal
+// revision—not goroutine wakeup order—must decide whether it can be applied.
+func TestCodexAppServerAdapterStaleStartupGoalRestoreDoesNotOverwriteResume(t *testing.T) {
+	t.Parallel()
+
+	adapter, _, session := startedAppServerAdapter(t)
+	agentSessionID := session.AgentSessionID
+	adapter.applyGoalUpdate(agentSessionID, map[string]any{
+		"objective": "finish it",
+		"status":    "paused",
+	})
+
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+	restoreDone := make(chan bool, 1)
+	go func() {
+		restoreDone <- adapter.restoreSessionGoalIfUnchanged(
+			agentSessionID,
+			func(*codexAppServerClient, string) map[string]any {
+				close(fetchStarted)
+				<-releaseFetch
+				return map[string]any{
+					"objective": "finish it",
+					"status":    "paused",
+				}
+			},
+		)
+	}()
+
+	<-fetchStarted
+	adapter.applyGoalUpdate(agentSessionID, map[string]any{
+		"objective": "finish it",
+		"status":    "active",
+	})
+	close(releaseFetch)
+	if applied := <-restoreDone; applied {
+		t.Fatal("stale startup goal restore applied after a newer resume")
+	}
+	if status := asString(adapter.sessionGoal(agentSessionID)["status"]); status != "active" {
+		t.Fatalf("goal status after stale restore = %q, want active", status)
 	}
 }
 

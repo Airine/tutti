@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "assignmentId": "assignment-local-demo",
+  "architecture": "arm64",
+  "profile": "development-emulation",
+  "baseDisk": "quay.io/containerdisks/ubuntu@sha256:56738e1ed88e62b3c9a5d70fbc2486931587c540fa34cc7427408453ca1e3101",
+  "artifactImage": "tutti-assignment-runtime-artifacts:arm64-dev-v1",
+  "buildImages": {
+    "docker": "docker.io/library/docker@sha256:bfec1f5159c63a81ca6fdedbd81404d2c0e16378ed0feec3bb3fbf3998847659",
+    "go": "docker.io/library/golang@sha256:ef8c5c733079ac219c77edab604c425d748c740d8699530ea6aced9de79aea40"
+  },
+  "downloads": {
+    "docker": {
+      "url": "https://download.docker.com/linux/static/stable/aarch64/docker-29.6.2.tgz",
+      "sha256": "8d16d8b3b158c132a9fb9963d4b4345746f925e287e154c9ed880ac257baf292"
+    },
+    "node": {
+      "url": "https://nodejs.org/dist/v24.4.1/node-v24.4.1-linux-arm64.tar.gz",
+      "sha256": "fde5421e2652e51199bc678e1e6c4d80bbb4c55337ec0a82206568517e9792ef"
+    },
+    "rootlessDocker": {
+      "url": "https://download.docker.com/linux/static/stable/aarch64/docker-rootless-extras-29.6.2.tgz",
+      "sha256": "5f5f379166ac52e54941b3fe31e73b0796e20f2628e6a4e82b4863ed52e6751b"
+    }
+  },
+  "storage": {
+    "state": {
+      "guestSerial": "TUTTISTATE",
+      "mode": "ReadWriteOnce",
+      "mountPath": "/state"
+    },
+    "workspace": {
+      "guestSerial": "TUTTIWORKSPACE",
+      "mode": "ReadWriteOnce",
+      "mountPath": "/workspace"
+    }
+  },
+  "services": {
+    "llmProxy": {
+      "port": 8085,
+      "user": "sandbox"
+    },
+    "previewProxy": {
+      "port": 4173,
+      "user": "sandbox"
+    },
+    "rootlessDocker": {
+      "socket": "/run/tutti-docker/docker.sock",
+      "user": "sandbox",
+      "uid": 2000
+    },
+    "runnerd": {
+      "mtlsPort": 8443,
+      "port": 8082,
+      "user": "sandbox"
+    },
+    "tuttid": {
+      "port": 4545,
+      "user": "sandbox"
+    }
+  },
+  "runtimeImages": {
+    "agent": "tutti-sim-agent-runtime:orb-v1",
+    "execution": "alpine:3.22.1@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+    "terminal": "docker:29-dind@sha256:bfec1f5159c63a81ca6fdedbd81404d2c0e16378ed0feec3bb3fbf3998847659"
+  }
+}

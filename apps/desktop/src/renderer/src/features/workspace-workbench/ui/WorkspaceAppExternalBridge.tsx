@@ -83,6 +83,7 @@ export function WorkspaceAppExternalBridge({
   const { service: settingsService } = useWorkspaceSettingsService();
   const { service: appCenterService } = useWorkspaceAppCenterService();
   const { t } = useTranslation();
+  const { remoteCapabilities, runtimeMode } = hostService.getRuntimeAccess();
   const [pendingFileSelect, setPendingFileSelect] =
     useState<PendingFileSelect | null>(null);
   const pendingFileSelectRef = useRef<PendingFileSelect | null>(null);
@@ -210,6 +211,8 @@ export function WorkspaceAppExternalBridge({
             launchWorkspaceFiles: () => false,
             launchWorkspaceIssueManager: requestWorkspaceIssueManagerLaunch,
             openBrowserUrl: () => false,
+            remoteCapabilities,
+            runtimeMode,
             workspaceId
           });
           if (!opened) {
@@ -245,6 +248,8 @@ export function WorkspaceAppExternalBridge({
       hostService,
       openFile,
       openFileSelect,
+      remoteCapabilities,
+      runtimeMode,
       settingsService,
       userProjectsApi,
       workspaceId

@@ -7,6 +7,7 @@ export const browserWorkbenchContributionFactory: DesktopWorkbenchContributionFa
   {
     id: "workspace-browser",
     order: 20,
+    requiredRemoteCapability: null,
     create(context) {
       return context.browserApi
         ? createWorkspaceBrowserContribution({

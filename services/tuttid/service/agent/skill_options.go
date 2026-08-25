@@ -36,6 +36,12 @@ func discoverComposerSkillOptions(provider string, cwd string, env []string) []C
 }
 
 func (s *Service) discoverComposerSkillOptions(provider string, cwd string, env []string) []ComposerSkillOption {
+	if _, enforced := enforcedAgentModelCatalog(s.ModelCatalog); enforced {
+		// Fixed assignments receive an immutable capability catalog. Scanning
+		// the daemon host HOME or workspace for Local provider skill files would
+		// cross the runner boundary and make the catalog non-authoritative.
+		return nil
+	}
 	roots, triggerFor := composerSkillDiscoveryPlan(provider, cwd, env)
 	if triggerFor == nil {
 		return nil

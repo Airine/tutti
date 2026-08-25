@@ -131,6 +131,15 @@ func (a *CodexAppServerAdapter) settleActiveTurn(
 		if activeTurn != nil {
 			terminal = terminalFor(activeTurn)
 			activeTurn.phase = terminal.phase
+			// The terminal notification is authoritative even when turn/started
+			// was omitted or the turn/start response waiter has not run yet. Keep
+			// its id for post-turn child lifecycle markers without leaving the
+			// session looking active.
+			appSession.lastTurnID = firstNonEmpty(
+				strings.TrimSpace(providerTurnID),
+				strings.TrimSpace(appSession.activeTurnID),
+				appSession.lastTurnID,
+			)
 			appSession.activeTurnID = ""
 			appSession.activeTurnStartConfirmed = false
 		}

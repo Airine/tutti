@@ -1,8 +1,12 @@
 import { useEffect, useMemo } from "react";
 import { InstantiationContext } from "@tutti-os/infra/di";
+import { WorkspaceFilePreviewPolicyProvider } from "@tutti-os/workspace-file-preview/react";
 import { AnalyticsDebugFloatingEntryGate } from "@renderer/features/analytics-debug";
 import { AppUpdateStatus } from "@renderer/features/app-update";
-import { WorkspaceWorkbench } from "@renderer/features/workspace-workbench";
+import {
+  shouldAllowActiveWorkspaceHtmlPreview,
+  WorkspaceWorkbench
+} from "@renderer/features/workspace-workbench";
 import { useTranslation } from "../../../i18n";
 import { Toast } from "../../../lib/toast";
 import { createWorkspaceWindowContainer } from "./createWorkspaceWindowContainer";
@@ -49,26 +53,32 @@ export function WorkspaceWindow() {
   }, [hostWindowApi, t]);
 
   return (
-    <InstantiationContext instantiationService={container}>
-      <WorkspaceWorkbench
-        agentWindowInput={{
-          agentProviderStatusService,
-          desktopApi,
-          hostWindowApi,
-          reporterService,
-          richTextAtService,
-          tuttidClient,
-          workspaceAgentActivityService,
-          workspaceAppCenterService,
-          workspaceUserProjectService
-        }}
-        enableWindowCloseGuard={environmentMode === "desktop"}
-        headerSlot={<AppUpdateStatus />}
-        routeView={routeView}
-        workspaceAppExternalApi={workspaceAppExternalApi}
-        workspaceID={workspaceID}
-      />
-      <AnalyticsDebugFloatingEntryGate />
-    </InstantiationContext>
+    <WorkspaceFilePreviewPolicyProvider
+      allowActiveHtml={shouldAllowActiveWorkspaceHtmlPreview(
+        desktopApi.runtimeMode
+      )}
+    >
+      <InstantiationContext instantiationService={container}>
+        <WorkspaceWorkbench
+          agentWindowInput={{
+            agentProviderStatusService,
+            desktopApi,
+            hostWindowApi,
+            reporterService,
+            richTextAtService,
+            tuttidClient,
+            workspaceAgentActivityService,
+            workspaceAppCenterService,
+            workspaceUserProjectService
+          }}
+          enableWindowCloseGuard={environmentMode === "desktop"}
+          headerSlot={<AppUpdateStatus />}
+          routeView={routeView}
+          workspaceAppExternalApi={workspaceAppExternalApi}
+          workspaceID={workspaceID}
+        />
+        <AnalyticsDebugFloatingEntryGate />
+      </InstantiationContext>
+    </WorkspaceFilePreviewPolicyProvider>
   );
 }

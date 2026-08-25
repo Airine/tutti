@@ -4,6 +4,8 @@ import type {
 } from "@tutti-os/agent-gui";
 import type {
   DesktopBackendConfig,
+  DesktopRuntimeMode,
+  RemoteDesktopCapability,
   DesktopComputerUseActionResult,
   DesktopComputerUsePermissionGrantStatus,
   DesktopComputerUsePermissionPane,
@@ -34,6 +36,11 @@ import type {
   DesktopHostWindowCloseRequestPayload,
   DesktopHostWindowCloseRequestResolutionPayload,
   DesktopRendererDiagnosticPayload,
+  DesktopRemoteMergeRequestEnsureRequest,
+  DesktopRemoteMergeRequestStatus,
+  DesktopRemoteMergeRequestStatusRequest,
+  DesktopAgentEnvironmentIssueReport,
+  DesktopRemotePreviewUrlRequest,
   DesktopTerminalDiagnosticPayload,
   DesktopTerminalStreamUrlRequest,
   DesktopWorkspaceAppExternalRendererEvent,
@@ -52,9 +59,19 @@ export interface DesktopRuntimeApi {
   listWorkspaceAgentProbes(
     input: AgentProviderProbeListInput
   ): Promise<AgentProviderProbeListResult>;
+  reportAgentEnvironmentIssue?(
+    input: DesktopAgentEnvironmentIssueReport
+  ): Promise<void>;
   logRendererDiagnostic(input: DesktopRendererDiagnosticPayload): Promise<void>;
   logTerminalDiagnostic(input: DesktopTerminalDiagnosticPayload): Promise<void>;
   getTerminalStreamUrl(input: DesktopTerminalStreamUrlRequest): Promise<string>;
+  ensureRemoteMergeRequest?(
+    input: DesktopRemoteMergeRequestEnsureRequest
+  ): Promise<DesktopRemoteMergeRequestStatus>;
+  getRemoteMergeRequestStatus?(
+    input: DesktopRemoteMergeRequestStatusRequest
+  ): Promise<DesktopRemoteMergeRequestStatus>;
+  openRemotePreview?(input: DesktopRemotePreviewUrlRequest): Promise<void>;
 }
 
 export interface DesktopDeveloperApi {
@@ -263,6 +280,8 @@ export interface DesktopApi {
   platform: DesktopPlatformApi;
   host: DesktopHostApi;
   runtime: DesktopRuntimeApi;
+  runtimeMode: DesktopRuntimeMode;
+  remoteCapabilities: readonly RemoteDesktopCapability[];
   update: DesktopUpdateApi;
   wallpaper: DesktopWallpaperApi;
   workspaceAppExternal?: DesktopWorkspaceAppExternalHostApi;

@@ -91,6 +91,7 @@ export function createWorkspaceWindowContainer(): WorkspaceWindowContainerResult
     desktopApi.runtime
   );
   const registry = new ServiceRegistry();
+  const localAnalyticsEnabled = desktopApi.runtimeMode === "local";
   const foregroundNotificationService = createToastNotificationService();
   const notificationService = createCompositeNotificationService({
     background: createHostBackgroundNotificationPresenter(
@@ -109,22 +110,23 @@ export function createWorkspaceWindowContainer(): WorkspaceWindowContainerResult
   });
   registry.registerInstance(INotificationService, notificationService);
   const analyticsDebugAvailable = isAnalyticsDebugAvailable({
-    isDev: import.meta.env.DEV
+    isDev: import.meta.env.DEV && localAnalyticsEnabled
   });
   registerAnalyticsDebugServices(registry, {
     available: analyticsDebugAvailable,
     eventStreamClient: tuttidEventStreamClient
   });
   const reporterService = registerReporterServices(registry, {
+    enabled: localAnalyticsEnabled,
     tuttidClient
   });
-  const predefinePageviewAnalytics = startPredefinePageviewAnalytics({
-    reporterService
-  });
+  const predefinePageviewAnalytics = localAnalyticsEnabled
+    ? startPredefinePageviewAnalytics({ reporterService })
+    : null;
   installRendererDiagnostics(
     desktopApi.runtime,
     "workspace-renderer",
-    reporterService
+    localAnalyticsEnabled ? reporterService : undefined
   );
   const desktopPreferencesService = registerDesktopPreferencesServices(
     registry,
@@ -161,10 +163,12 @@ export function createWorkspaceWindowContainer(): WorkspaceWindowContainerResult
       listener();
     });
   };
-  const daemonConnectionAnalytics = startDesktopDaemonConnectionAnalytics({
-    eventStreamClient: tuttidEventStreamClient,
-    reporterService
-  });
+  const daemonConnectionAnalytics = localAnalyticsEnabled
+    ? startDesktopDaemonConnectionAnalytics({
+        eventStreamClient: tuttidEventStreamClient,
+        reporterService
+      })
+    : null;
   let disposeAgentOutcomeNotificationController: (() => void) | null = null;
   let disposeAgentProviderVisibilityRefresh: (() => void) | null = null;
   let releasedWindowAnalytics = false;
@@ -178,8 +182,8 @@ export function createWorkspaceWindowContainer(): WorkspaceWindowContainerResult
     disposeAgentOutcomeNotificationController = null;
     disposeAgentProviderVisibilityRefresh?.();
     disposeAgentProviderVisibilityRefresh = null;
-    predefinePageviewAnalytics.dispose();
-    daemonConnectionAnalytics.release();
+    predefinePageviewAnalytics?.dispose();
+    daemonConnectionAnalytics?.release();
   };
   window.addEventListener("beforeunload", releaseWindowAnalytics);
   registerAppUpdateServices(registry, desktopApi, {
@@ -220,6 +224,9 @@ export function createWorkspaceWindowContainer(): WorkspaceWindowContainerResult
     tuttidClient,
     platformApi: desktopApi.platform,
     reporterService,
+    remoteCapabilities: desktopApi.remoteCapabilities,
+    runtimeApi: desktopApi.runtime,
+    runtimeMode: desktopApi.runtimeMode,
     workspaceUserProjectService
   });
   const workspaceAgentServices = registerWorkspaceAgentServices(registry, {
@@ -229,6 +236,7 @@ export function createWorkspaceWindowContainer(): WorkspaceWindowContainerResult
     notifications: notificationService,
     reporterService,
     runtimeApi: desktopApi.runtime,
+    runtimeMode: desktopApi.runtimeMode,
     resolveAgentIconUrl: resolveWorkspaceRichTextAgentIconUrl,
     isAgentTargetProviderGated: isAgentProviderGated,
     terminalCommandRunner: createAgentProviderTerminalCommandRunner(
@@ -285,7 +293,9 @@ export function createWorkspaceWindowContainer(): WorkspaceWindowContainerResult
     tuttidClient,
     platformApi: desktopApi.platform,
     reporterService,
+    remoteCapabilities: desktopApi.remoteCapabilities,
     runtimeApi: desktopApi.runtime,
+    runtimeMode: desktopApi.runtimeMode,
     wallpaperApi: desktopApi.wallpaper
   });
   return {

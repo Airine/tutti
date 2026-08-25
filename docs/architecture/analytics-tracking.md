@@ -190,7 +190,8 @@ narrow compatibility override and takes precedence when set.
 
 ### Reporter Construction
 
-`newTuttiWiring()` calls `types.ResolveAnalyticsConfig()`, then constructs a
+The Local `newTuttiWiringWithComposition(...)` path calls
+`types.ResolveAnalyticsConfig()`, then constructs a
 `DebugReporter` in development, a `TeaReporter` in production when config is
 present and not disabled, or a `NoopReporter` when reporting is disabled or
 production config is incomplete. No other part of tuttid is aware of which
@@ -239,7 +240,8 @@ authentication.
 
 ### Wiring
 
-`Reporter` is constructed in `newTuttiWiring()` and injected into `DaemonAPI`.
+`Reporter` is constructed by the Local composition path in
+`newTuttiWiringWithComposition(...)` and injected into `DaemonAPI`.
 `wiring.Close()` calls `reporter.Close()` during graceful shutdown. The current
 DataFinder Go SDK exposes no public HTTP-mode hard-flush API, so `TeaReporter`
 keeps the lifecycle hook but treats close as best-effort for HTTP reporting.
@@ -271,6 +273,12 @@ depend on `IReporterService`, not on the low-level tuttid client method.
 - event `params` are copied before transport handoff
 - transport failures are swallowed because renderer analytics is best-effort
   and must not affect product flows
+- Enterprise Remote registers the same DI contract in disabled mode and does
+  not start pageview or daemon-connection analytics. No renderer event or raw
+  exception is sent to the assignment `/v1/track` business endpoint; private
+  audited enterprise telemetry uses the main-process
+  `reportAgentEnvironmentIssue` adapter and the assignment Gateway diagnostics
+  route instead
 
 ### `packages/clients/tuttid-ts`
 
@@ -288,6 +296,9 @@ The method calls the generated OpenAPI SDK and reuses generated request types.
 - Renderer must not initialize or reference any Tea SDK directly
 - Renderer business code should report through `IReporterService` rather than
   calling `TuttidClient.trackEvents()` directly
+- Remote mode must keep `IReporterService` disabled and must not repurpose the
+  assignment Gateway/tuttid business API as a general desktop telemetry sink;
+  the consent-gated environment report is the only explicit private adapter
 - `POST /v1/track` acknowledges local acceptance only; callers may await the
   local `202`, but must not wait for Tea/DataFinder delivery confirmation
 - `client_ts` must be set by the caller to the moment the event occurred, not

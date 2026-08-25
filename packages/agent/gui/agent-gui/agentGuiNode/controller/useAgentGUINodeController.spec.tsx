@@ -7659,6 +7659,37 @@ describe("useAgentGUINodeController", () => {
     expect(updateSettings).not.toHaveBeenCalled();
   });
 
+  it("never renders serialized structured activation failures as object Object", async () => {
+    installAgentHostApi({
+      list: vi.fn(async () => ({ presences: [], sessions: [] })),
+      listSessionTimeline: vi.fn(async () => ({ timelineItems: [] })),
+      subscribeEvents: vi.fn(() => vi.fn()),
+      activate: vi.fn(async () => {
+        throw { name: "NotAllowedError" };
+      })
+    });
+
+    const { result } = renderHook(() =>
+      useAgentGUINodeController({
+        workspaceId: "room-1",
+        currentUserId: "user-1",
+        workspacePath: "/workspace",
+        avoidGroupingEdits: false,
+        data: agentGuiData(null, "codex"),
+        onDataChange: vi.fn()
+      })
+    );
+
+    act(() => {
+      result.current.actions.submitPrompt(promptBlocks("hello from hero"));
+    });
+
+    await waitFor(() => {
+      expect(result.current.viewModel.detailError).toBe("Unknown error");
+    });
+    expect(result.current.viewModel.detailError).not.toContain("object Object");
+  });
+
   it("keeps OpenClaw static catalog target disabled even when the gateway is ready", async () => {
     let resolveWarmup: (() => void) | undefined;
     const warmupOpenclawGateway = vi.fn(

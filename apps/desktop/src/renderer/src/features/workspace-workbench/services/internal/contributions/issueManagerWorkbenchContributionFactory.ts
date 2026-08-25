@@ -5,6 +5,7 @@ export const issueManagerWorkbenchContributionFactory: DesktopWorkbenchContribut
   {
     id: "workspace-issue-manager",
     order: 0,
+    requiredRemoteCapability: null,
     create(context) {
       return createWorkspaceIssueManagerContribution({
         agentProviderStatusService: context.agentProviderStatusService,
@@ -21,6 +22,7 @@ export const issueManagerWorkbenchContributionFactory: DesktopWorkbenchContribut
         reporterService: context.reporterService,
         richTextAtService: context.richTextAtService,
         runtimeApi: context.runtimeApi,
+        runtimeMode: context.runtimeMode,
         workspaceAgentActivityService: context.workspaceAgentActivityService,
         workspaceAgentPromptSessionService:
           context.workspaceAgentPromptSessionService,

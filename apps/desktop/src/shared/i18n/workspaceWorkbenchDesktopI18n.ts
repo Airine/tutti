@@ -54,9 +54,40 @@ export const workspaceWorkbenchDesktopI18nKeys = {
     agent: "nodes.agent",
     browser: "nodes.browser",
     files: "nodes.files",
+    gitDiff: "nodes.gitDiff",
     imageFile: "nodes.imageFile",
+    mergeRequest: "nodes.mergeRequest",
+    remotePreview: "nodes.remotePreview",
     textFile: "nodes.textFile",
     terminal: "nodes.terminal"
+  },
+  gitDiff: {
+    empty: "gitDiff.empty",
+    error: "gitDiff.error",
+    loading: "gitDiff.loading",
+    notGitRepository: "gitDiff.notGitRepository",
+    refresh: "gitDiff.refresh",
+    staged: "gitDiff.staged",
+    tooLarge: "gitDiff.tooLarge",
+    unstaged: "gitDiff.unstaged",
+    untracked: "gitDiff.untracked"
+  },
+  mergeRequest: {
+    ensure: "mergeRequest.ensure",
+    ensureFailed: "mergeRequest.ensureFailed",
+    ensuring: "mergeRequest.ensuring",
+    branchPair: "mergeRequest.branchPair",
+    loading: "mergeRequest.loading",
+    noBranch: "mergeRequest.noBranch",
+    refresh: "mergeRequest.refresh",
+    statusClosed: "mergeRequest.statusClosed",
+    statusMerged: "mergeRequest.statusMerged",
+    statusOpen: "mergeRequest.statusOpen",
+    statusUnavailable: "mergeRequest.statusUnavailable",
+    titleFallback: "mergeRequest.titleFallback",
+    unavailableDescription: "mergeRequest.unavailableDescription",
+    updatedAt: "mergeRequest.updatedAt",
+    urlLabel: "mergeRequest.urlLabel"
   },
   filePreview: {
     loading: "filePreview.loading",
@@ -67,6 +98,19 @@ export const workspaceWorkbenchDesktopI18nKeys = {
     saving: "filePreview.saving",
     unsaved: "filePreview.unsaved",
     unsupportedFallback: "filePreview.unsupportedFallback"
+  },
+  remotePreview: {
+    description: "remotePreview.description",
+    error: "remotePreview.error",
+    loading: "remotePreview.loading",
+    open: "remotePreview.open",
+    opened: "remotePreview.opened",
+    pathLabel: "remotePreview.pathLabel",
+    pathPlaceholder: "remotePreview.pathPlaceholder",
+    portLabel: "remotePreview.portLabel",
+    portPlaceholder: "remotePreview.portPlaceholder",
+    refresh: "remotePreview.refresh",
+    title: "remotePreview.title"
   },
   agentProviders: {
     checking: "agentProviders.checking",

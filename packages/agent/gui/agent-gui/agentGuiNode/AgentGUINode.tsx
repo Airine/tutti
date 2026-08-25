@@ -87,6 +87,10 @@ import { createRichTextMentionHref } from "@tutti-os/ui-rich-text/core";
 import type { AgentHomeSuggestionCategory } from "./model/agentGuiNodeTypes";
 import type { AgentContextMentionProvider } from "./agentContextMentionProvider";
 import type { AgentMessageMarkdownWorkspaceAppIcon } from "../../shared/AgentMessageMarkdown";
+import {
+  agentActivityRuntimeCapabilityEnabled,
+  useAgentActivityRuntime
+} from "../../agentActivityRuntime";
 import type {
   AgentComposerCapabilityMenuState,
   AgentComposerCapabilitySettingsTarget,
@@ -98,10 +102,11 @@ import type {
 // composer with a real app-mention chip the agent can resolve.
 const TASK_CENTER_WORKSPACE_APP_ID = "issue-manager";
 
-function buildAgentHomeSuggestions(
+export function buildAgentHomeSuggestions(
   t: TranslateFn,
   workspaceId: string,
-  workspaceAppIcons: readonly AgentMessageMarkdownWorkspaceAppIcon[]
+  workspaceAppIcons: readonly AgentMessageMarkdownWorkspaceAppIcon[],
+  canImportExternalSessions: boolean
 ): AgentHomeSuggestionCategory[] {
   const key = (suffix: string): string =>
     `agentHost.agentGui.homeSuggestions.${suffix}`;
@@ -154,12 +159,16 @@ function buildAgentHomeSuggestions(
       label: t(key("interaction.title")),
       prompt: t(key("interaction.prompt"))
     },
-    {
-      id: "import-session",
-      icon: "import",
-      label: t(key("import.title")),
-      action: "import-session"
-    }
+    ...(canImportExternalSessions
+      ? [
+          {
+            id: "import-session",
+            icon: "import" as const,
+            label: t(key("import.title")),
+            action: "import-session" as const
+          }
+        ]
+      : [])
   ];
 }
 
@@ -785,6 +794,11 @@ export const AgentGUINode = memo(function AgentGUINode({
 }: AgentGUINodeProps): React.JSX.Element {
   "use memo";
   const { i18n, locale, t } = useTranslation();
+  const agentActivityRuntime = useAgentActivityRuntime();
+  const canImportExternalSessions = agentActivityRuntimeCapabilityEnabled(
+    agentActivityRuntime,
+    "canImportExternalSessions"
+  );
   const workspaceUserProjectI18n = useMemo(
     () => createWorkspaceUserProjectI18nRuntime(i18n),
     [i18n]
@@ -1223,7 +1237,8 @@ export const AgentGUINode = memo(function AgentGUINode({
       homeSuggestions: buildAgentHomeSuggestions(
         t,
         workspaceId,
-        workspaceAppIcons ?? []
+        workspaceAppIcons ?? [],
+        canImportExternalSessions
       ),
       homeSuggestionsClose: t("agentHost.agentGui.homeSuggestionsClose"),
       emptyForProvider: (provider: string) =>
@@ -1635,6 +1650,7 @@ export const AgentGUINode = memo(function AgentGUINode({
     [
       displayProviderLabel,
       fallbackAgentTitle,
+      canImportExternalSessions,
       t,
       workspaceId,
       workspaceAppIcons

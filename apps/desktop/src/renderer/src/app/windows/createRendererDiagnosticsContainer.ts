@@ -5,9 +5,15 @@ export type RendererDiagnosticSink = (
   input: Parameters<DesktopRuntimeApi["logRendererDiagnostic"]>[0]
 ) => void;
 
-export function createRendererDiagnosticSink(): RendererDiagnosticSink {
-  const runtimeApi = resolveDesktopEnvironment(window.tutti).desktopApi.runtime;
-  return (input) => {
-    void runtimeApi.logRendererDiagnostic(input);
+export function createRendererDiagnosticsContainer(): {
+  logRendererDiagnostic: RendererDiagnosticSink;
+  runtimeMode: "local" | "remote";
+} {
+  const desktopApi = resolveDesktopEnvironment(window.tutti).desktopApi;
+  return {
+    logRendererDiagnostic(input) {
+      void desktopApi.runtime.logRendererDiagnostic(input);
+    },
+    runtimeMode: desktopApi.runtimeMode
   };
 }

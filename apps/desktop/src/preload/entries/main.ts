@@ -23,6 +23,8 @@ const desktopApi: DesktopApi = {
   host: createHostDesktopApi(),
   platform: createPlatformDesktopApi(),
   runtime: createRuntimeDesktopApi(),
+  runtimeMode: "local",
+  remoteCapabilities: [],
   update: createUpdateDesktopApi(),
   wallpaper: createWallpaperDesktopApi()
 };

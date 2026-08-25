@@ -19,6 +19,7 @@ Current documents:
 - [Desktop Backend Access](./desktop-backend-access.md)
 - [Desktop Transport](./desktop-transport.md)
 - [Desktop Windows](./desktop-windows.md)
+- [Enterprise Sandbox](./enterprise-sandbox.md)
 - [Project Structure](./project-structure.md)
 - [Workbench Contributions](./workbench-contributions.md)
 - [Workbench Dock Model](./workbench-dock-model.md)

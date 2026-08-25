@@ -46,6 +46,9 @@ func (s *Service) listFilteredSortedSessions(ctx context.Context, workspaceID st
 	if workspaceID == "" {
 		return nil, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return nil, err
+	}
 	sessionByID := make(map[string]Session)
 	if s.SessionReader != nil {
 		if persisted, ok := s.SessionReader.ListSessions(workspaceID); ok {
@@ -79,7 +82,11 @@ func (s *Service) listFilteredSortedSessions(ctx context.Context, workspaceID st
 	}
 	result := make([]Session, 0, len(sessionByID))
 	for _, session := range sessionByID {
-		result = append(result, cloneSession(session))
+		projected, err := s.projectSession(ctx, session)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, cloneSession(projected))
 	}
 
 	result = filterSessions(result, input)

@@ -48,6 +48,7 @@ import type {
 import type { WorkspaceFileReferenceAdapter } from "@tutti-os/workspace-file-reference/contracts";
 import type { WorkspaceUserProjectApi } from "@tutti-os/workspace-user-project/contracts";
 import type { DesktopWorkspaceAppOpenFileResolvedPayload } from "@shared/contracts/ipc";
+import type { WorkspaceWorkbenchRuntimeAccess } from "./workspaceWorkbenchRuntimeAccess.ts";
 
 export type WorkspaceCustomWallpaperStatus = "idle" | "saving" | "removing";
 
@@ -84,6 +85,8 @@ export interface WorkspaceWorkbenchHostInput {
   readonly captureNodePreviewImage?: WorkbenchHostProps["captureNodePreviewImage"];
   readonly contributions?: readonly WorkbenchContribution[];
   readonly debugDiagnostics?: WorkbenchDebugDiagnostics;
+  /** Releases renderer resources owned by the contribution composition. */
+  readonly dispose?: () => void;
   readonly dockPreviewCache?: WorkbenchDockPreviewCache;
   readonly dockEntries?: readonly WorkbenchHostDockEntry[];
   readonly dockStateSource?: WorkbenchHostDockEntryStateSource;
@@ -115,6 +118,7 @@ export interface IWorkspaceWorkbenchHostService {
   readonly _serviceBrand: undefined;
 
   approveWindowClose(): Promise<void>;
+  getRuntimeAccess(): WorkspaceWorkbenchRuntimeAccess;
   createHostInput(input: {
     appI18n: I18nRuntime<string>;
     appLocale: DesktopLocale;

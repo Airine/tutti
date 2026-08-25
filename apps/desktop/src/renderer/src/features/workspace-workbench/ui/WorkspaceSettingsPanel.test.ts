@@ -39,8 +39,18 @@ test("workspace settings gates account behind Tutti Agent Switch", () => {
     source,
     /settingsService\.setTuttiAgentSwitchEnabled\(enabled\)/
   );
-  assert.match(source, /settingsState\.activeSection === "account"/);
+  assert.match(source, /activeSection === "account"/);
   assert.match(source, /<WorkspaceAccountSettingsSection \/>/);
+});
+
+test("workspace settings keeps Local-only sections behind runtime access", () => {
+  assert.match(source, /isWorkspaceWorkbenchSettingsSectionEnabled/);
+  assert.match(source, /isWorkspaceWorkbenchLocalFeatureEnabled/);
+  assert.match(
+    source,
+    /localFeaturesEnabled && settingsState\.developerPanelVisible/
+  );
+  assert.match(source, /!localFeaturesEnabled \|\|/);
 });
 
 test("workspace settings agent panel lists agent controls", () => {

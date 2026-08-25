@@ -16,6 +16,9 @@ func (s *Service) UpdateTitle(ctx context.Context, workspaceID string, agentSess
 	if workspaceID == "" || agentSessionID == "" {
 		return Session{}, ErrInvalidArgument
 	}
+	if err := s.validateWorkspaceAccess(workspaceID); err != nil {
+		return Session{}, err
+	}
 	if title == "" {
 		return Session{}, fmt.Errorf("%w: title is required", ErrInvalidArgument)
 	}
@@ -49,10 +52,10 @@ func (s *Service) UpdateTitle(ctx context.Context, workspaceID string, agentSess
 		merged := mergePersistedSessionState(service, persisted)
 		merged.Title = stringPointer(persisted.Title)
 		merged.UpdatedAt = timeFromUnixMSPointer(persisted.UpdatedAtUnixMS)
-		return merged, nil
+		return s.projectSession(ctx, merged)
 	}
-	return sessionFromPersisted(
+	return s.projectSession(ctx, sessionFromPersisted(
 		persisted,
 		persistedSessionCanResume(s.controller(), persisted),
-	), nil
+	))
 }

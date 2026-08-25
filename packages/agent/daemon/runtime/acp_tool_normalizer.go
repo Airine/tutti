@@ -15,6 +15,16 @@ func acpToolCallEvent(session Session, turnID string, update map[string]any) (ac
 }
 
 func acpToolCallEventWithID(session Session, eventID string, turnID string, update map[string]any) (activityshared.Event, bool) {
+	return acpToolCallEventWithIDPolicy(session, eventID, turnID, update, true)
+}
+
+func acpToolCallEventWithIDPolicy(
+	session Session,
+	eventID string,
+	turnID string,
+	update map[string]any,
+	allowHostDiagnostics bool,
+) (activityshared.Event, bool) {
 	callID := firstNonEmpty(asString(update["toolCallId"]), asString(update["id"]))
 	name := firstNonEmpty(asString(update["title"]), asString(update["name"]), callID, "tool")
 	kind := asString(update["kind"])
@@ -83,7 +93,7 @@ func acpToolCallEventWithID(session Session, eventID string, turnID string, upda
 			payload["input"] = callBody
 		}
 	}
-	logACPToolCallDiagnostic(session, turnID, update, payload)
+	logACPToolCallDiagnostic(session, turnID, update, payload, allowHostDiagnostics)
 	return newTurnActivityEventWithID(session, eventID, eventType, turnID, status, "", name, payload), true
 }
 
@@ -533,7 +543,10 @@ func acpApplyDiffContent(body map[string]any, value any) {
 	}
 }
 
-func acpToolCallDiagnosticEnabled() bool {
+func acpToolCallDiagnosticEnabled(allowHostDiagnostics bool) bool {
+	if !allowHostDiagnostics {
+		return false
+	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("TUTTI_ACP_TOOL_DEBUG"))) {
 	case "1", "true", "yes", "on":
 		return true
@@ -542,8 +555,14 @@ func acpToolCallDiagnosticEnabled() bool {
 	}
 }
 
-func logACPToolCallDiagnostic(session Session, turnID string, raw map[string]any, normalized map[string]any) {
-	if !acpToolCallDiagnosticEnabled() {
+func logACPToolCallDiagnostic(
+	session Session,
+	turnID string,
+	raw map[string]any,
+	normalized map[string]any,
+	allowHostDiagnostics bool,
+) {
+	if !acpToolCallDiagnosticEnabled(allowHostDiagnostics) {
 		return
 	}
 	slog.Info(

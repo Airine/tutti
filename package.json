@@ -19,8 +19,8 @@
     }
   },
   "scripts": {
-    "build": "pnpm -r --if-present build && pnpm generate:builtin-apps && cd packages/appcli/core && go build ./... && cd ../../workspace/files && go build ./... && cd ../../workbench/service && go build ./... && cd ../../../services/tuttid && go build ./... && cd ../../apps/cli && go build ./...",
-    "build:go": "pnpm generate:builtin-apps && cd packages/appcli/core && go build ./... && cd ../../workspace/files && go build ./... && cd ../../workbench/service && go build ./... && cd ../../../services/tuttid && go build ./... && cd ../../apps/cli && go build ./...",
+    "build": "pnpm -r --if-present build && pnpm generate:builtin-apps && cd packages/execution/backend && go build ./... && cd ../../agent/daemon && go build ./... && cd ../../appcli/core && go build ./... && cd ../../workspace/files && go build ./... && cd ../../workbench/service && go build ./... && cd ../../../services/tuttid && go build ./... && cd ../../apps/cli && go build ./...",
+    "build:go": "pnpm generate:builtin-apps && cd packages/execution/backend && go build ./... && cd ../../agent/daemon && go build ./... && cd ../../appcli/core && go build ./... && cd ../../workspace/files && go build ./... && cd ../../workbench/service && go build ./... && cd ../../../services/tuttid && go build ./... && cd ../../apps/cli && go build ./...",
     "build:npm-packages": "node ./tools/scripts/build-npm-packages.mjs",
     "check:api-generated": "node ./tools/scripts/generate-openapi.mjs --check",
     "check:agent-activity-runtime-boundaries": "node ./tools/scripts/check-agent-activity-runtime-boundaries.mjs",
@@ -40,9 +40,12 @@
     "check:workbench-openapi-schema": "node ./tools/scripts/sync-workbench-openapi-schema.mjs --check",
     "check:renderer-boundaries": "node ./tools/scripts/check-renderer-feature-boundaries.mjs",
     "check:renderer-boundaries:staged": "node ./tools/scripts/check-renderer-feature-boundaries.mjs --staged",
+    "contract:new-api": "node ./tools/scripts/new-api-contract.mjs",
+    "contract:new-api-assignment-token-exchange": "node ./tools/enterprise-sandbox/new-api-token-exchange/verify-contract.mjs && node ./tools/enterprise-sandbox/new-api-token-exchange/kubernetes/verify-manifest.mjs",
     "dev": "pnpm dev:desktop",
     "dev:cli": "node ./tools/scripts/install-dev-cli.mjs",
     "dev:desktop": "pnpm --filter @tutti-os/desktop dev",
+    "dev:enterprise-remote": "node ./tools/docker-simulations/remote-client/run-local-client.mjs",
     "dev:web": "node ./tools/scripts/dev-web.mjs",
     "dev:ui-storyboard": "pnpm --filter @tutti-os/ui-storyboard dev",
     "preview:desktop": "pnpm --filter @tutti-os/desktop preview",
@@ -72,13 +75,16 @@
     "trace:desktop": "node ./tools/scripts/capture-electron-trace.mjs",
     "patch:claude-agent-acp": "node ./services/tuttid/service/agentstatus/assets/patch-claude-agent-acp.mjs",
     "setup:dev": "node ./tools/scripts/setup-dev.mjs",
+    "smoke:desktop-linux-package": "node ./tools/scripts/smoke-linux-desktop-package.mjs",
+    "smoke:desktop-windows-package": "node ./tools/scripts/smoke-windows-desktop-package.mjs",
     "smoke:desktop-transport": "node ./tools/scripts/smoke-desktop-transport.mjs",
     "sync:workbench-openapi-schema": "node ./tools/scripts/sync-workbench-openapi-schema.mjs",
     "sync:workbench-go-contract": "node ./tools/scripts/generate-workbench-go-contract.mjs",
-    "test:tools": "node --test ./tools/scripts/check-tutti-names.test.mjs ./tools/scripts/check-renderer-feature-boundaries.test.mjs ./tools/scripts/check-electron-runtime-boundaries.test.mjs ./tools/scripts/check-i18n.test.mjs ./tools/scripts/desktop-build-version.test.mjs ./tools/scripts/desktop-dmg-notarization.test.mjs ./tools/scripts/desktop-release-changelog.test.mjs ./tools/scripts/desktop-release-config.test.mjs ./tools/scripts/desktop-release-download-links.test.mjs ./tools/scripts/desktop-release-feishu-card.test.mjs ./tools/scripts/desktop-release-latest.test.mjs ./tools/scripts/desktop-release-reservation.test.mjs ./tools/scripts/desktop-release-summary.test.mjs ./tools/scripts/desktop-release-versioning.test.mjs ./tools/scripts/desktop-stable-release-alias.test.mjs ./tools/scripts/generate-defaults.test.mjs ./tools/scripts/lark-log-tool.test.mjs ./tools/scripts/npm-release-packages.test.mjs ./tools/scripts/package-release-version.test.mjs ./tools/scripts/publish-packages.test.mjs ./tools/scripts/build-tutti-app-release.test.mjs ./tools/scripts/build-tutti-app-runtime-catalog.test.mjs ./tools/scripts/run-check-changed-targets.test.mjs ./tools/scripts/run-check-changed.test.mjs",
-    "test:go": "pnpm generate:builtin-apps && cd packages/appcli/core && go test ./... && cd ../../workspace/files && go test ./... && cd ../../workbench/service && go test ./... && cd ../../../services/tuttid && go test ./... && cd ../../apps/cli && go test ./...",
-    "test:ts": "pnpm --filter @tutti-os/desktop test && pnpm --filter @tutti-os/browser-node test && pnpm --filter @tutti-os/client-tuttid-ts test && pnpm --filter @tutti-os/workbench-snapshot test && pnpm --filter @tutti-os/workbench-surface test && pnpm --filter @tutti-os/workspace-file-preview test && pnpm --filter @tutti-os/workspace-file-manager test && pnpm test:tools",
-    "typecheck": "node ./tools/scripts/run-typecheck.mjs"
+    "test:tools": "node --test ./tools/scripts/check-tutti-names.test.mjs ./tools/scripts/check-renderer-feature-boundaries.test.mjs ./tools/scripts/check-electron-runtime-boundaries.test.mjs ./tools/scripts/check-i18n.test.mjs ./tools/scripts/check-ui-boundaries.test.mjs ./tools/scripts/desktop-build-version.test.mjs ./tools/scripts/desktop-dmg-notarization.test.mjs ./tools/scripts/desktop-enterprise-remote-client-smoke.test.mjs ./tools/scripts/enterprise-casdoor-desktop-client.test.mjs ./tools/scripts/enterprise-docker-simulations.test.mjs ./tools/scripts/enterprise-kubevirt.test.mjs ./tools/scripts/enterprise-runtime-image.test.mjs ./tools/scripts/enterprise-runtime-new-api-smoke.test.mjs ./tools/scripts/new-api-contract.test.mjs ./tools/scripts/new-api-assignment-token-exchange.test.mjs ./tools/scripts/new-api-llm-forwarder.test.mjs ./tools/scripts/gateway-user-auth.test.mjs ./tools/scripts/vdi-poc.test.mjs ./tools/scripts/desktop-linux-package-smoke.test.mjs ./tools/scripts/desktop-windows-package-smoke.test.mjs ./tools/scripts/desktop-release-changelog.test.mjs ./tools/scripts/desktop-release-config.test.mjs ./tools/scripts/desktop-release-download-links.test.mjs ./tools/scripts/desktop-release-feishu-card.test.mjs ./tools/scripts/desktop-release-latest.test.mjs ./tools/scripts/desktop-release-summary.test.mjs ./tools/scripts/desktop-release-versioning.test.mjs ./tools/scripts/desktop-stable-release-alias.test.mjs ./tools/scripts/enterprise-desktop-package-layout.test.mjs ./tools/scripts/enterprise-windows-authenticode.test.mjs ./tools/scripts/generate-defaults.test.mjs ./tools/scripts/lark-log-tool.test.mjs ./tools/scripts/npm-release-packages.test.mjs ./tools/scripts/package-release-version.test.mjs ./tools/scripts/publish-packages.test.mjs ./tools/scripts/build-tutti-app-release.test.mjs ./tools/scripts/build-tutti-app-runtime-catalog.test.mjs ./tools/scripts/root-test-config.test.mjs ./tools/scripts/run-check-changed-targets.test.mjs ./tools/scripts/run-check-changed.test.mjs ./services/tuttid/builtin-apps/tutti-onboarding/scripts/package-builtin.node-test.mjs",
+    "test:go": "pnpm generate:builtin-apps && cd packages/execution/backend && go test ./... && cd ../../agent/daemon && go test ./... && cd ../../appcli/core && go test ./... && cd ../../workspace/files && go test ./... && cd ../../workbench/service && go test ./... && cd ../../../services/tuttid && go test ./... && cd ../../apps/cli && go test ./...",
+    "test:ts": "pnpm --filter @tutti-os/desktop test && pnpm --filter @tutti-os/browser-node test && pnpm --filter @tutti-os/event-stream-core test && pnpm --filter @tutti-os/client-tuttid-ts test && pnpm --filter @tutti-os/sandbox-assignment-contracts test && pnpm --filter @tutti-os/workbench-snapshot test && pnpm --filter @tutti-os/workbench-surface test && pnpm --filter @tutti-os/workspace-file-preview test && pnpm --filter @tutti-os/workspace-file-manager test && pnpm test:tools",
+    "typecheck": "node ./tools/scripts/run-typecheck.mjs",
+    "vdi:poc": "node ./tools/scripts/run-vdi-poc.mjs"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,mjs,cjs}": [

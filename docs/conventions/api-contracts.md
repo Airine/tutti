@@ -62,6 +62,23 @@ outputs that live under `services/tuttid/api/events/generated`.
 This exception does not create a second source of truth for daemon HTTP routes
 or a license to hand-maintain competing event DTOs in desktop or daemon code.
 
+Enterprise Sandbox control-plane metadata is a separate, transport-neutral
+boundary rather than a `tuttid` HTTP route. Its public contracts and strict
+decoders live in:
+
+```text
+packages/sandbox/assignment-contracts/src/contracts
+```
+
+V1 covers assignment lifecycle/policy plus one-shot WebSocket ticket, GitLab
+merge-request intent/status, output-promotion, and metadata-only audit-query
+contracts. V2 adds Room/member/Agent Grant/Lease/events and workspace revision
+contracts. The private control-plane repository owns deployed REST/gRPC/WS
+schemas, authorization, persistence, and adapters. Do not add these private
+routes to `tuttid.v1.yaml`, and do not treat the public decoder as
+authorization. Desktop contracts should alias compatible public enums rather
+than hand-maintaining another closed value set.
+
 ## Repository Rules
 
 - change the OpenAPI spec before changing daemon HTTP request or response shapes
@@ -76,7 +93,23 @@ or a license to hand-maintain competing event DTOs in desktop or daemon code.
   run the event protocol generator instead
 - do not assume generated Go structs enforce every OpenAPI or JSON Schema
   constraint at runtime
+- decode untrusted enterprise control-plane JSON with the matching
+  `@tutti-os/sandbox-assignment-contracts` `decode*` function before use
+- for bounded large text inputs, keep the OpenAPI `maxLength`, a business-layer
+  UTF-8 byte budget, and a route-level `http.MaxBytesReader` budget aligned.
+  Character-count schema metadata alone is neither a byte limit nor protection
+  against allocation during JSON decoding
+- for client-selected filesystem or logical working directories, publish a
+  conservative OpenAPI `maxLength`, enforce valid UTF-8 and a byte budget before
+  any execution backend, and repeat root confinement at the runner boundary;
+  do not make a host path API or private broker the first rejection point
 - keep generated code limited to the transport layer
+- when an existing daemon route is registered through the hand-written
+  `daemonRoutes` surface, its OpenAPI operation may be excluded from only the
+  generated Go strict-server interface while remaining in the canonical spec,
+  generated models, and TypeScript SDK. List every such operation explicitly in
+  `oapi-codegen.server.yaml`; do not use exclusions to avoid implementing a new
+  route through the normal generated server seam
 - exception: the synchronized Go `WorkbenchSnapshot*` contract may be reused in
   `packages/workbench/service`, with host adapters such as
   `services/tuttid/service/workspace` consuming that shared package, because it
@@ -210,6 +243,14 @@ contract through `packages/workbench/service`.
 Add route tests for schema constraints that matter to daemon behavior and are
 not obviously enforced by the generated runtime. Examples include unknown-field
 rejection, object closure, array size limits, and numeric min/max constraints.
+
+Service-level decoded-size validation does not protect a route whose generated
+JSON decoder first materializes an unbounded string. For payloads such as inline
+base64, apply a route-specific `http.MaxBytesReader` limit before invoking the
+generated wrapper, then independently enforce decoded per-item and aggregate
+limits in the owning service. Keep the wire limit large enough for the declared
+OpenAPI maximum plus JSON/base64 overhead, and test that an oversized streaming
+body fails before the service is called.
 
 ## Tooling Rules
 

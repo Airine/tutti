@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tuttiAssetProtocolScheme } from "../../shared/tuttiAssetProtocol.ts";
+import { resolvePackagedDesktopRendererRootPath } from "../desktopRendererOutput.ts";
 
 const tuttiAssetRoutes = {
   "agent/claudecode.png": {
@@ -37,7 +38,8 @@ const tuttiAssetRoutes = {
 
 export function resolveTuttiAssetProtocolFilePath(
   url: string,
-  appPath: string
+  appPath: string,
+  enterpriseRemoteBuild?: boolean
 ): string | null {
   const route = tuttiAssetRouteFromUrl(url);
   if (!route) {
@@ -49,7 +51,10 @@ export function resolveTuttiAssetProtocolFilePath(
     return sourcePath;
   }
 
-  const builtAssetsDirectory = join(appPath, "out", "renderer", "assets");
+  const builtAssetsDirectory = join(
+    resolvePackagedDesktopRendererRootPath(appPath, enterpriseRemoteBuild),
+    "assets"
+  );
   if (!existsSync(builtAssetsDirectory)) {
     return null;
   }

@@ -13,6 +13,43 @@ import (
 
 var ErrHostMetadataRequired = errors.New("agent daemon host metadata is required")
 var ErrProcessTransportRequired = errors.New("agent daemon process transport is required")
+var ErrResolverRequiredCustomAdapters = errors.New("resolver-required agent daemon does not allow custom adapters")
+var ErrRunnerProcessTransportRequired = errors.New("resolver-required agent daemon process transport must be runner-backed")
+
+var (
+	ErrProviderCommandResolverRequired              = agentruntime.ErrProviderCommandResolverRequired
+	ErrProviderCommandRequired                      = agentruntime.ErrProviderCommandRequired
+	ErrRunnerProcessClientRequired                  = agentruntime.ErrRunnerProcessClientRequired
+	ErrRunnerAssignmentIDRequired                   = agentruntime.ErrRunnerAssignmentIDRequired
+	ErrRunnerAssignmentIDMismatch                   = agentruntime.ErrRunnerAssignmentIDMismatch
+	ErrRunnerAgentSessionIDRequired                 = agentruntime.ErrRunnerAgentSessionIDRequired
+	ErrRunnerProcessProviderRequired                = agentruntime.ErrRunnerProcessProviderRequired
+	ErrRunnerLogicalRootRequired                    = agentruntime.ErrRunnerLogicalRootRequired
+	ErrRunnerLogicalRootInvalid                     = agentruntime.ErrRunnerLogicalRootInvalid
+	ErrRunnerProcessCommandRequired                 = agentruntime.ErrRunnerProcessCommandRequired
+	ErrRunnerProcessCWDRequired                     = agentruntime.ErrRunnerProcessCWDRequired
+	ErrRunnerProcessCWDInvalid                      = agentruntime.ErrRunnerProcessCWDInvalid
+	ErrRunnerProcessPathEscapesRoot                 = agentruntime.ErrRunnerProcessPathEscapesRoot
+	ErrRunnerProcessLaunchIDRequired                = agentruntime.ErrRunnerProcessLaunchIDRequired
+	ErrRunnerProcessLaunchIDInvalid                 = agentruntime.ErrRunnerProcessLaunchIDInvalid
+	ErrRunnerProcessLaunchIDGeneration              = agentruntime.ErrRunnerProcessLaunchIDGeneration
+	ErrRunnerProcessStreamRequired                  = agentruntime.ErrRunnerProcessStreamRequired
+	ErrRunnerProcessStreamLost                      = agentruntime.ErrRunnerProcessStreamLost
+	ErrRunnerProcessOutputLimit                     = agentruntime.ErrRunnerProcessOutputLimit
+	ErrRunnerProcessSequenceRequired                = agentruntime.ErrRunnerProcessSequenceRequired
+	ErrRunnerProcessSequenceInvalid                 = agentruntime.ErrRunnerProcessSequenceInvalid
+	ErrRunnerProcessSequenceRegression              = agentruntime.ErrRunnerProcessSequenceRegression
+	ErrRunnerProcessRegistryRequired                = agentruntime.ErrRunnerProcessRegistryRequired
+	ErrRunnerProcessRegistryPersistence             = agentruntime.ErrRunnerProcessRegistryPersistence
+	ErrRunnerProcessReconciliationRegistryRequired  = agentruntime.ErrRunnerProcessReconciliationRegistryRequired
+	ErrRunnerProcessReconciliationTransportRequired = agentruntime.ErrRunnerProcessReconciliationTransportRequired
+	ErrRunnerProcessReconciliationRegistryFailed    = agentruntime.ErrRunnerProcessReconciliationRegistryFailed
+	ErrRunnerProcessReconciliationUnresolved        = agentruntime.ErrRunnerProcessReconciliationUnresolved
+	ErrRunnerProcessSettlementUnsupported           = agentruntime.ErrRunnerProcessSettlementUnsupported
+	ErrRunnerProcessSettlementRecordInvalid         = agentruntime.ErrRunnerProcessSettlementRecordInvalid
+	ErrRunnerProcessSettlementResultMismatch        = agentruntime.ErrRunnerProcessSettlementResultMismatch
+	ErrControllerClosing                            = agentruntime.ErrControllerClosing
+)
 
 const (
 	defaultLiveSessionReaperIdleAfter     = 30 * time.Minute
@@ -33,18 +70,61 @@ type ClientInfo = agentruntime.ClientInfo
 type Controller = agentruntime.Controller
 type HostMetadata = agentruntime.HostMetadata
 type ProcessTransport = agentruntime.ProcessTransport
+type AttachableProcessTransport = agentruntime.AttachableProcessTransport
+type DurableProcessConnection = agentruntime.DurableProcessConnection
+type DurableProcessIdentity = agentruntime.DurableProcessIdentity
+type ProcessAttachSpec = agentruntime.ProcessAttachSpec
+type RunnerBackedProcessTransport = agentruntime.RunnerBackedProcessTransport
+type SignalingProcessConnection = agentruntime.SignalingProcessConnection
 type ProviderCommand = agentruntime.ProviderCommand
 type ProviderCommandResolver = agentruntime.ProviderCommandResolver
+type ProviderCommandMode = agentruntime.ProviderCommandMode
 type ProviderLaunchPrepareInput = agentruntime.ProviderLaunchPrepareInput
 type ProviderLaunchPrepareResult = agentruntime.ProviderLaunchPrepareResult
 type ProviderLaunchPreparer = agentruntime.ProviderLaunchPreparer
 type ProviderLaunchPreparerAdapter = agentruntime.ProviderLaunchPreparerAdapter
+type RunnerProcessClient = agentruntime.RunnerProcessClient
+type RunnerProcessAttachRequest = agentruntime.RunnerProcessAttachRequest
+type RunnerProcessFrame = agentruntime.RunnerProcessFrame
+type RunnerProcessSignal = agentruntime.RunnerProcessSignal
+type RunnerProcessStartRequest = agentruntime.RunnerProcessStartRequest
+type RunnerProcessStartResult = agentruntime.RunnerProcessStartResult
+type RunnerProcessStream = agentruntime.RunnerProcessStream
+type RunnerProcessTransport = agentruntime.RunnerBackedProcessTransport
+type RunnerProcessTransportBinding = agentruntime.RunnerProcessTransportBinding
+type RunnerProcessTransportConfig = agentruntime.RunnerProcessTransportConfig
+type RunnerProcessLifecycleRegistry = agentruntime.RunnerProcessLifecycleRegistry
+type RunnerProcessReconciliationRegistry = agentruntime.RunnerProcessReconciliationRegistry
+type RunnerProcessReconciliationConflictClassifier = agentruntime.RunnerProcessReconciliationConflictClassifier
+type RunnerProcessRegistryState = agentruntime.RunnerProcessRegistryState
+type RunnerProcessRegistryRecord = agentruntime.RunnerProcessRegistryRecord
+type RunnerProcessReservation = agentruntime.RunnerProcessReservation
+type RunnerProcessActivation = agentruntime.RunnerProcessActivation
+type RunnerProcessCheckpoint = agentruntime.RunnerProcessCheckpoint
+type RunnerProcessExit = agentruntime.RunnerProcessExit
+
+const (
+	ProviderCommandModeHostDefault      = agentruntime.ProviderCommandModeHostDefault
+	ProviderCommandModeResolverRequired = agentruntime.ProviderCommandModeResolverRequired
+)
+
+const (
+	RunnerProcessRegistryStateReserved = agentruntime.RunnerProcessRegistryStateReserved
+	RunnerProcessRegistryStateActive   = agentruntime.RunnerProcessRegistryStateActive
+)
+
+const (
+	RunnerProcessSignalInterrupt = agentruntime.RunnerProcessSignalInterrupt
+	RunnerProcessSignalTerminate = agentruntime.RunnerProcessSignalTerminate
+	RunnerProcessSignalKill      = agentruntime.RunnerProcessSignalKill
+)
 
 type Config struct {
 	Reporter                ActivityReporter
 	ProcessTransport        ProcessTransport
 	HostMetadata            HostMetadata
 	ProviderCommandResolver ProviderCommandResolver
+	ProviderCommandMode     ProviderCommandMode
 	ProviderLaunchPreparer  ProviderLaunchPreparer
 	Adapters                []Adapter
 	LiveSessionReaper       LiveSessionReaperConfig
@@ -64,6 +144,15 @@ type Runtime struct {
 }
 
 func NewRuntime(config Config) (*Runtime, error) {
+	restricted := config.ProviderCommandMode != ProviderCommandModeHostDefault
+	if restricted {
+		if len(config.Adapters) > 0 {
+			return nil, ErrResolverRequiredCustomAdapters
+		}
+		if _, ok := config.ProcessTransport.(RunnerBackedProcessTransport); !ok {
+			return nil, ErrRunnerProcessTransportRequired
+		}
+	}
 	var controller *Controller
 	if len(config.Adapters) > 0 {
 		agentruntime.ApplyProviderLaunchPreparer(config.Adapters, config.ProviderLaunchPreparer)
@@ -81,6 +170,7 @@ func NewRuntime(config Config) (*Runtime, error) {
 			agentruntime.ControllerOptions{
 				HostMetadata:            config.HostMetadata,
 				ProviderCommandResolver: config.ProviderCommandResolver,
+				ProviderCommandMode:     config.ProviderCommandMode,
 				ProviderLaunchPreparer:  config.ProviderLaunchPreparer,
 			},
 		)
@@ -92,6 +182,48 @@ func NewRuntime(config Config) (*Runtime, error) {
 
 func NewLocalProcessTransport() ProcessTransport {
 	return agentruntime.NewLocalProcessTransport()
+}
+
+func NewRunnerProcessTransport(
+	client RunnerProcessClient,
+	assignmentID string,
+) (RunnerProcessTransport, error) {
+	return agentruntime.NewRunnerProcessTransport(client, assignmentID)
+}
+
+func NewRunnerProcessTransportWithConfig(
+	client RunnerProcessClient,
+	config RunnerProcessTransportConfig,
+) (RunnerProcessTransport, error) {
+	return agentruntime.NewRunnerProcessTransportWithConfig(client, config)
+}
+
+func RunnerProcessBinding(transport ProcessTransport) (RunnerProcessTransportBinding, bool) {
+	return agentruntime.RunnerProcessBinding(transport)
+}
+
+func BindRunnerProcessRegistry(
+	transport RunnerBackedProcessTransport,
+	registry RunnerProcessLifecycleRegistry,
+) (RunnerBackedProcessTransport, error) {
+	return agentruntime.BindRunnerProcessRegistry(transport, registry)
+}
+
+func SettleRunnerProcess(
+	ctx context.Context,
+	transport RunnerBackedProcessTransport,
+	record RunnerProcessRegistryRecord,
+) error {
+	return agentruntime.SettleRunnerProcess(ctx, transport, record)
+}
+
+func ReconcileRunnerProcesses(
+	ctx context.Context,
+	registry RunnerProcessReconciliationRegistry,
+	transport RunnerBackedProcessTransport,
+	assignmentID string,
+) error {
+	return agentruntime.ReconcileRunnerProcesses(ctx, registry, transport, assignmentID)
 }
 
 func MustRuntime(config Config) *Runtime {

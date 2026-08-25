@@ -9,6 +9,9 @@ export interface WorkspaceLaunchOwnerWindow {
 
 export interface WorkspaceLaunchAdapters {
   showAgentWindow(input: WorkspaceLaunchAgentWindowInput): Promise<void>;
+  showRemotePreviewWindow?(
+    input: WorkspaceLaunchRemotePreviewWindowInput
+  ): Promise<void>;
   showWorkspaceWindow(workspaceID: string): Promise<void>;
   warnStartupWindowResolutionFailure(error: unknown): void;
 }
@@ -22,9 +25,17 @@ export interface WorkspaceLaunchAgentWindowInput {
   workspaceID: string;
 }
 
+export interface WorkspaceLaunchRemotePreviewWindowInput {
+  previewUrl: string;
+  workspaceID: string;
+}
+
 export interface WorkspaceLaunch {
   openStartupWindow(): Promise<void>;
   showAgentWindow(input: WorkspaceLaunchAgentWindowInput): Promise<void>;
+  showRemotePreview(
+    input: WorkspaceLaunchRemotePreviewWindowInput
+  ): Promise<void>;
   showWorkspace(
     ownerWindow: WorkspaceLaunchOwnerWindow | null,
     workspaceID: string
@@ -33,6 +44,8 @@ export interface WorkspaceLaunch {
 
 export interface WorkspaceLaunchDependencies {
   adapters: WorkspaceLaunchAdapters;
+  assertAuthorized?: () => void;
+  expectedWorkspaceID?: string;
   tuttidClient: Pick<TuttidClient, "getStartupWorkspace">;
 }
 
@@ -42,8 +55,11 @@ export function createWorkspaceLaunch(
   return {
     async openStartupWindow() {
       try {
+        assertAuthorized();
         const workspaceID = await resolveStartupWorkspaceID();
+        assertAuthorized();
         await deps.adapters.showWorkspaceWindow(workspaceID);
+        assertAuthorized();
       } catch (error) {
         deps.adapters.warnStartupWindowResolutionFailure(error);
         throw error;
@@ -51,25 +67,57 @@ export function createWorkspaceLaunch(
     },
 
     showAgentWindow(input) {
-      return deps.adapters.showAgentWindow(input);
+      assertAuthorized();
+      return deps.adapters.showAgentWindow({
+        ...input,
+        workspaceID: resolveWorkspaceID(input.workspaceID)
+      });
+    },
+    showRemotePreview(input) {
+      assertAuthorized();
+      if (!deps.adapters.showRemotePreviewWindow) {
+        throw new Error("Remote preview window is unavailable.");
+      }
+      return deps.adapters.showRemotePreviewWindow({
+        previewUrl: input.previewUrl,
+        workspaceID: resolveWorkspaceID(input.workspaceID)
+      });
     },
     showWorkspace
   };
 
   async function resolveStartupWorkspaceID(): Promise<string> {
     const workspaceToRestore = await deps.tuttidClient.getStartupWorkspace();
+    assertAuthorized();
     if (!workspaceToRestore) {
       throw new Error("tuttid did not return a startup workspace");
     }
-    return workspaceToRestore.id;
+    return resolveWorkspaceID(workspaceToRestore.id);
   }
 
   async function showWorkspace(
     ownerWindow: WorkspaceLaunchOwnerWindow | null,
     workspaceID: string
   ): Promise<void> {
-    await deps.adapters.showWorkspaceWindow(workspaceID);
+    assertAuthorized();
+    const resolvedWorkspaceID = resolveWorkspaceID(workspaceID);
+    await deps.adapters.showWorkspaceWindow(resolvedWorkspaceID);
+    assertAuthorized();
     forceCloseWindow(ownerWindow);
+  }
+
+  function assertAuthorized(): void {
+    deps.assertAuthorized?.();
+  }
+
+  function resolveWorkspaceID(workspaceID: string): string {
+    const expectedWorkspaceID = deps.expectedWorkspaceID?.trim();
+    if (expectedWorkspaceID && workspaceID !== expectedWorkspaceID) {
+      throw new Error(
+        "Workspace launch target does not match the authenticated assignment."
+      );
+    }
+    return expectedWorkspaceID || workspaceID;
   }
 }
 

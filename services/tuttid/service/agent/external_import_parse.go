@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +13,52 @@ import (
 
 	agentproviderbiz "github.com/tutti-os/tutti/services/tuttid/biz/agentprovider"
 )
+
+func parsedJSONNumberUnixMS(number json.Number) (int64, error) {
+	if value, err := number.Int64(); err == nil {
+		if value > 1_000_000_000_000 {
+			return value, nil
+		}
+		return value * 1000, nil
+	}
+	value, err := number.Float64()
+	if err != nil {
+		return 0, err
+	}
+	if value > 1_000_000_000_000 {
+		return int64(value), nil
+	}
+	return int64(value * 1000), nil
+}
+
+func stringField(values map[string]any, key string) string {
+	if values == nil {
+		return ""
+	}
+	value, ok := values[key]
+	if !ok {
+		return ""
+	}
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case fmt.Stringer:
+		return strings.TrimSpace(typed.String())
+	default:
+		return ""
+	}
+}
+
+func mapField(values map[string]any, key string) map[string]any {
+	if values == nil {
+		return nil
+	}
+	value, ok := values[key].(map[string]any)
+	if !ok {
+		return nil
+	}
+	return value
+}
 
 func parseCodexJSONL(path string, reader io.Reader) (externalImportedSession, bool, error) {
 	session := externalImportedSession{Provider: agentproviderbiz.Codex, SourcePath: path}

@@ -6,10 +6,13 @@ toolchain go1.24.5
 
 require (
 	github.com/atombender/go-jsonschema v0.20.0
+	github.com/tutti-os/tutti/packages/execution/backend v0.0.0
 	golang.org/x/net v0.50.0
 	google.golang.org/grpc v1.80.0
 	google.golang.org/protobuf v1.36.11
 )
+
+replace github.com/tutti-os/tutti/packages/execution/backend => ../../execution/backend
 
 require (
 	dario.cat/mergo v1.0.2 // indirect

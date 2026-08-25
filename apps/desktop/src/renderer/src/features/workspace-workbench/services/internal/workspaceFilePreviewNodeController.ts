@@ -8,7 +8,7 @@ import {
 } from "@tutti-os/workspace-file-preview";
 import type { TuttidClient } from "@tutti-os/client-tuttid-ts";
 import type { I18nRuntime } from "@tutti-os/ui-i18n-runtime";
-import type { DesktopHostFilesApi } from "@preload/types";
+import type { DesktopHostFilesApi, DesktopRuntimeApi } from "@preload/types";
 import type { WorkspaceWorkbenchDesktopI18nRuntime } from "@shared/i18n";
 import { workspaceWorkbenchDesktopI18nKeys } from "@shared/i18n";
 import {
@@ -18,6 +18,7 @@ import {
   type WorkspaceFilePreviewTextHeaderState
 } from "../../ui/workspaceFilePreviewNodeState.ts";
 import { saveWorkspaceFilePreviewText } from "./workspaceFilePreviewTextSave.ts";
+import { shouldReadWorkspacePreviewFromHost } from "./workspaceFilePreviewSource.ts";
 
 export type WorkspaceFilePreviewTextSaveStatus =
   | "error"
@@ -78,6 +79,7 @@ export function createWorkspaceFilePreviewNodeController(input: {
   >;
   onRuntimeStateChange(state: unknown): void;
   onSnapshotStateChange(state: unknown): void;
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
   workspaceID: string;
 }): WorkspaceFilePreviewNodeController {
   return new WorkspaceFilePreviewNodeControllerImpl(input);
@@ -100,6 +102,7 @@ class WorkspaceFilePreviewNodeControllerImpl implements WorkspaceFilePreviewNode
     >;
     onRuntimeStateChange(state: unknown): void;
     onSnapshotStateChange(state: unknown): void;
+    runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
     workspaceID: string;
   };
   private runtimeStateKey: string | null = null;
@@ -117,6 +120,7 @@ class WorkspaceFilePreviewNodeControllerImpl implements WorkspaceFilePreviewNode
     >;
     onRuntimeStateChange(state: unknown): void;
     onSnapshotStateChange(state: unknown): void;
+    runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">;
     workspaceID: string;
   }) {
     this.input = input;
@@ -236,7 +240,11 @@ class WorkspaceFilePreviewNodeControllerImpl implements WorkspaceFilePreviewNode
     generation: number
   ): Promise<void> {
     try {
-      const bytes = isAbsoluteFilesystemPath(target.path)
+      const backendConfig = await this.input.runtimeApi.getBackendConfig();
+      const bytes = shouldReadWorkspacePreviewFromHost(
+        target.path,
+        backendConfig.mode
+      )
         ? normalizeWorkspaceFilePreviewBytes(
             await this.input.hostFilesApi.readLocalPreviewFile(target.path)
           )
@@ -493,13 +501,4 @@ function resolveReadonlyMessage(
         maxSize: formatWorkspacePreviewByteLimit(maxSizeBytes ?? 0)
       });
   }
-}
-
-function isAbsoluteFilesystemPath(path: string): boolean {
-  const trimmed = path.trim();
-  return (
-    trimmed.startsWith("/") ||
-    /^[A-Za-z]:[\\/]/.test(trimmed) ||
-    trimmed.startsWith("\\\\")
-  );
 }

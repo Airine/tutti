@@ -17,6 +17,10 @@ import type {
   DesktopWallpaperApi
 } from "@preload/types";
 import type { IReporterService } from "../../analytics/services/reporterService.interface.ts";
+import type {
+  DesktopRuntimeMode,
+  RemoteDesktopCapability
+} from "@shared/contracts/runtime";
 import { createDesktopWorkspaceSettingsClient } from "./internal/adapters/desktopWorkspaceSettingsClient";
 import { AccountService } from "./internal/accountService";
 import { WorkspaceWorkbenchHostService } from "./internal/workspaceWorkbenchHostService";
@@ -46,7 +50,9 @@ export interface WorkspaceWorkbenchServiceRegistrationInput {
     "homeDirectory" | "os" | "resolveDroppedPaths"
   >;
   reporterService?: Pick<IReporterService, "trackEvents">;
+  remoteCapabilities: readonly RemoteDesktopCapability[];
   runtimeApi: DesktopRuntimeApi;
+  runtimeMode: DesktopRuntimeMode;
   wallpaperApi: DesktopWallpaperApi;
 }
 
@@ -54,6 +60,10 @@ export function registerWorkspaceWorkbenchServices(
   registry: ServiceRegistry,
   input: WorkspaceWorkbenchServiceRegistrationInput
 ): void {
+  const runtimeAccess = {
+    remoteCapabilities: input.remoteCapabilities,
+    runtimeMode: input.runtimeMode
+  } as const;
   registry.register(
     IAccountService,
     new SyncDescriptor(AccountService, [
@@ -81,7 +91,9 @@ export function registerWorkspaceWorkbenchServices(
         tuttidClient: input.tuttidClient,
         platformApi: input.platformApi,
         reporterService: input.reporterService,
+        remoteCapabilities: input.remoteCapabilities,
         runtimeApi: input.runtimeApi,
+        runtimeMode: input.runtimeMode,
         wallpaperApi: input.wallpaperApi
       }
     ])
@@ -93,8 +105,10 @@ export function registerWorkspaceWorkbenchServices(
         client: createDesktopWorkspaceSettingsClient({
           computerUseApi: input.computerUseApi,
           developerApi: input.developerApi,
-          runtimeApi: input.runtimeApi
-        })
+          runtimeApi: input.runtimeApi,
+          tuttidClient: input.tuttidClient
+        }),
+        runtimeAccess
       }
     ])
   );

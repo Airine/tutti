@@ -17,3 +17,18 @@ test("packaged workspace window loads renderer index from app root", () => {
     path.join(packagedAppPath, "out", "renderer", "index.html")
   );
 });
+
+test("packaged Enterprise workspace window loads its isolated renderer", () => {
+  const packagedAppPath = path.join(
+    "/Applications",
+    "TuttiEnterprise.app",
+    "Contents",
+    "Resources",
+    "app.asar"
+  );
+
+  assert.equal(
+    resolvePackagedWorkspaceRendererIndexPath(packagedAppPath, true),
+    path.join(packagedAppPath, "out-enterprise", "renderer", "index.html")
+  );
+});

@@ -21,6 +21,10 @@ import {
 } from "../../workspace-user-project/index.ts";
 import type { WorkspaceUserProject } from "@tutti-os/workspace-user-project";
 import type { IWorkspaceAgentActivityService } from "./workspaceAgentActivityService.interface.ts";
+import type {
+  DesktopRuntimeMode,
+  RemoteDesktopCapability
+} from "@shared/contracts/runtime";
 
 interface CreateDesktopAgentHostApiInput {
   hostFilesApi: DesktopHostFilesApi;
@@ -30,6 +34,8 @@ interface CreateDesktopAgentHostApiInput {
     "homeDirectory" | "os" | "resolveDroppedEntries"
   >;
   runtimeApi: DesktopRuntimeApi;
+  runtimeMode?: DesktopRuntimeMode;
+  remoteCapabilities?: readonly RemoteDesktopCapability[];
   workspaceAgentActivityService: IWorkspaceAgentActivityService;
   workspaceUserProjectService?: IWorkspaceUserProjectService;
   workspaceId: string;
@@ -50,6 +56,8 @@ export function createDesktopAgentHostApi({
   tuttidClient,
   platformApi,
   runtimeApi,
+  runtimeMode = "local",
+  remoteCapabilities = [],
   workspaceAgentActivityService,
   workspaceUserProjectService,
   workspaceId
@@ -63,6 +71,18 @@ export function createDesktopAgentHostApi({
       platformApi,
       workspaceId
     });
+  const hasRuntimeCapability = (capability: RemoteDesktopCapability): boolean =>
+    runtimeMode === "local" || remoteCapabilities.includes(capability);
+  const requireRuntimeCapability = (
+    capability: RemoteDesktopCapability
+  ): void => {
+    if (!hasRuntimeCapability(capability)) {
+      throw new DOMException(
+        `Remote desktop capability is not authorized: ${capability}`,
+        "NotAllowedError"
+      );
+    }
+  };
   const api = {
     meta: {
       allowWhatsNewInTests: false,
@@ -79,9 +99,16 @@ export function createDesktopAgentHostApi({
       windowsPty: null
     },
     clipboard: {
-      writeImage: (input: { data: string; mimeType: "image/png" }) =>
-        hostFilesApi.copyImageToClipboard(input),
-      writeText: (text: string) => navigator.clipboard.writeText(text)
+      writeImage: async (input: { data: string; mimeType: "image/png" }) => {
+        if (await isLocalDesktopRuntime(runtimeApi)) {
+          await hostFilesApi.copyImageToClipboard(input);
+        }
+      },
+      writeText: async (text: string) => {
+        if (await isLocalDesktopRuntime(runtimeApi)) {
+          await navigator.clipboard.writeText(text);
+        }
+      }
     },
     debug: {
       logRuntimeDiagnostics: (payload: unknown) => {
@@ -104,7 +131,21 @@ export function createDesktopAgentHostApi({
     filesystem: {
       readFileText: async (payload: { path?: string; uri?: string }) => {
         const path = pathFromFileReadPayload(payload);
-        return hostFilesApi.readLocalFileText(path);
+        if (await isLocalDesktopRuntime(runtimeApi)) {
+          return hostFilesApi.readLocalFileText(path);
+        }
+        requireRuntimeCapability("files");
+        const preview = await tuttidClient.readWorkspaceFilePreview(
+          workspaceId,
+          path
+        );
+        return {
+          content: new TextDecoder().decode(
+            decodeDesktopAgentHostBase64(preview.bytesBase64)
+          ),
+          name: preview.name,
+          path: preview.path
+        };
       }
     },
     account: {
@@ -117,47 +158,52 @@ export function createDesktopAgentHostApi({
           workspaceId: payload.workspaceId || workspaceId
         })
     },
-    userProjects: {
-      service: userProjectService,
-      checkPath: (payload: { path: string }) =>
-        userProjectService.checkProjectPath(payload.path),
-      create: async (payload: { name: string }) =>
-        toAgentHostUserProject(
-          await userProjectService.createProject(payload.name)
-        ),
-      getDefaultSelection: () => userProjectService.getDefaultSelection(),
-      rememberDefaultSelection: (payload: { path: string | null }) => {
-        return userProjectService.rememberDefaultSelection(payload);
-      },
-      isNoProjectPath: (payload: { path: string }) =>
-        userProjectService.isNoProjectPath(payload.path),
-      list: async () => {
-        await userProjectService.ensureLoaded();
-        return {
-          projects: userProjectService.store.projects.map(
-            toAgentHostUserProject
-          )
-        };
-      },
-      prepareSelection: async (payload: {
-        projectLocked: boolean;
-        selectedPath: string | null;
-      }) => {
-        const prepared = await userProjectService.prepareSelection(payload);
-        return {
-          ...prepared,
-          projects: prepared.projects.map(toAgentHostUserProject)
-        };
-      },
-      remove: (payload: { path: string }) =>
-        userProjectService.removeProjectPath(payload.path),
-      subscribe: (listener: () => void) =>
-        userProjectService.subscribe(listener),
-      use: async (payload: { path: string }) =>
-        toAgentHostUserProject(
-          await userProjectService.registerProjectPath(payload.path)
-        )
-    },
+    ...(runtimeMode === "local"
+      ? {
+          userProjects: {
+            service: userProjectService,
+            checkPath: (payload: { path: string }) =>
+              userProjectService.checkProjectPath(payload.path),
+            create: async (payload: { name: string }) =>
+              toAgentHostUserProject(
+                await userProjectService.createProject(payload.name)
+              ),
+            getDefaultSelection: () => userProjectService.getDefaultSelection(),
+            rememberDefaultSelection: (payload: { path: string | null }) => {
+              return userProjectService.rememberDefaultSelection(payload);
+            },
+            isNoProjectPath: (payload: { path: string }) =>
+              userProjectService.isNoProjectPath(payload.path),
+            list: async () => {
+              await userProjectService.ensureLoaded();
+              return {
+                projects: userProjectService.store.projects.map(
+                  toAgentHostUserProject
+                )
+              };
+            },
+            prepareSelection: async (payload: {
+              projectLocked: boolean;
+              selectedPath: string | null;
+            }) => {
+              const prepared =
+                await userProjectService.prepareSelection(payload);
+              return {
+                ...prepared,
+                projects: prepared.projects.map(toAgentHostUserProject)
+              };
+            },
+            remove: (payload: { path: string }) =>
+              userProjectService.removeProjectPath(payload.path),
+            subscribe: (listener: () => void) =>
+              userProjectService.subscribe(listener),
+            use: async (payload: { path: string }) =>
+              toAgentHostUserProject(
+                await userProjectService.registerProjectPath(payload.path)
+              )
+          }
+        }
+      : {}),
     // The desktop host forwards daemon business events the Agent GUI event bus
     // understands. Today that is the model-catalog invalidation broadcast; the
     // GUI reacts by force-reloading composer options and session state.
@@ -175,19 +221,32 @@ export function createDesktopAgentHostApi({
       writeWorkspaceAgentReadState: writeDesktopWorkspaceAgentReadState
     },
     runtime: {
-      getBaseUrl: async () => (await runtimeApi.getBackendConfig()).baseUrl
+      getBaseUrl: async () => {
+        const config = await runtimeApi.getBackendConfig();
+        return config.mode === "local" ? config.baseUrl : config.apiBaseUrl;
+      }
     },
     windowChrome: {
       closeCurrentWindow: async () => {},
       setTheme: async () => {}
     },
     workspace: {
-      applyGitPatch: async (payload: AgentHostApplyWorkspaceGitPatchInput) =>
-        tuttidClient.applyWorkspaceGitPatch(workspaceId, payload),
-      resolveGitPatchSupport: async (payload: { cwd: string }) =>
-        tuttidClient.resolveWorkspaceGitPatchSupport(workspaceId, payload.cwd),
+      ...(hasRuntimeCapability("git")
+        ? {
+            applyGitPatch: async (
+              payload: AgentHostApplyWorkspaceGitPatchInput
+            ) => tuttidClient.applyWorkspaceGitPatch(workspaceId, payload),
+            resolveGitPatchSupport: async (payload: { cwd: string }) =>
+              tuttidClient.resolveWorkspaceGitPatchSupport(
+                workspaceId,
+                payload.cwd
+              )
+          }
+        : {}),
       copyPath: async (payload: { path: string }) => {
-        await navigator.clipboard.writeText(payload.path);
+        if (await isLocalDesktopRuntime(runtimeApi)) {
+          await navigator.clipboard.writeText(payload.path);
+        }
       },
       ensureDirectory: async () => {},
       getReferenceForFile: (file: File) => {
@@ -200,10 +259,19 @@ export function createDesktopAgentHostApi({
         };
       },
       readFile: async (payload: { path: string }) => {
-        const bytes = await hostFilesApi.readPreviewFile(
-          workspaceId,
-          payload.path
-        );
+        if (runtimeMode === "remote") {
+          requireRuntimeCapability("files");
+        }
+        const bytes = (await isLocalDesktopRuntime(runtimeApi))
+          ? await hostFilesApi.readPreviewFile(workspaceId, payload.path)
+          : decodeDesktopAgentHostBase64(
+              (
+                await tuttidClient.readWorkspaceFilePreview(
+                  workspaceId,
+                  payload.path
+                )
+              ).bytesBase64
+            );
         return {
           bytes,
           content: new TextDecoder().decode(bytes),
@@ -212,26 +280,50 @@ export function createDesktopAgentHostApi({
       },
       selectContextEntries: () => Promise.resolve({ entries: [] }),
       selectDirectory: async () => {
+        if (!(await isLocalDesktopRuntime(runtimeApi))) {
+          return null;
+        }
         const path = await hostFilesApi.selectDirectory();
         return path ? { path } : null;
       },
-      selectFiles: async (input?: AgentHostSelectFilesInput) =>
-        (await hostFilesApi.selectUploadFiles(input)).map((path) => ({
+      selectFiles: async (input?: AgentHostSelectFilesInput) => {
+        if (!(await isLocalDesktopRuntime(runtimeApi))) {
+          return [];
+        }
+        return (await hostFilesApi.selectUploadFiles(input)).map((path) => ({
           path
-        })),
+        }));
+      },
       writeFile: async (payload: { content?: string; path: string }) => {
+        requireRuntimeCapability("files");
         await tuttidClient.writeWorkspaceFileText(workspaceId, {
           content: payload.content ?? "",
           path: payload.path
         });
       },
       writeFileText: async (payload: { content: string; path: string }) => {
+        requireRuntimeCapability("files");
         await tuttidClient.writeWorkspaceFileText(workspaceId, payload);
       }
     }
   };
 
   return api;
+}
+
+async function isLocalDesktopRuntime(
+  runtimeApi: Pick<DesktopRuntimeApi, "getBackendConfig">
+): Promise<boolean> {
+  return (await runtimeApi.getBackendConfig()).mode === "local";
+}
+
+function decodeDesktopAgentHostBase64(value: string): Uint8Array {
+  const binary = globalThis.atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
 }
 
 function toAgentHostUserProject(

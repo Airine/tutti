@@ -69,6 +69,10 @@ import type {
   WorkspaceWallpaperDisplayMode,
   WorkspaceWallpaperId
 } from "../services/workspaceWallpaper";
+import {
+  isWorkspaceWorkbenchLocalFeatureEnabled,
+  resolveWorkspaceAgentGuiProviderRailMode
+} from "../services/workspaceWorkbenchRuntimeAccess.ts";
 
 const standaloneAgentNodeId = "standalone-agent-window-node";
 const standaloneAgentInstanceKey = "standalone-agent-window";
@@ -171,6 +175,8 @@ export function StandaloneAgentWindow({
         reporterService,
         richTextAtService,
         runtimeApi: desktopApi.runtime,
+        remoteCapabilities: desktopApi.remoteCapabilities,
+        runtimeMode: desktopApi.runtimeMode,
         workspaceAgentActivityService,
         workspaceFileManagerService,
         workspaceUserProjectService,
@@ -180,6 +186,7 @@ export function StandaloneAgentWindow({
       desktopApi.host.files,
       desktopApi.platform,
       desktopApi.runtime,
+      desktopApi.runtimeMode,
       reporterService,
       richTextAtService,
       tuttidClient,
@@ -446,7 +453,12 @@ export function StandaloneAgentWindow({
           providerStatusBootstrapSnapshot={providerStatusBootstrapSnapshot}
           providerTargets={providerTargets ?? []}
           providerTargetsLoading={providerTargets === null}
+          providerRailMode={resolveWorkspaceAgentGuiProviderRailMode({
+            remoteCapabilities: desktopApi.remoteCapabilities,
+            runtimeMode: desktopApi.runtimeMode
+          })}
           contextMentionProviders={agentGuiHostInput.contextMentionProviders}
+          runtimeMode={desktopApi.runtimeMode}
           runtimeApi={desktopApi.runtime}
           trackAgentProviderChatReady={
             agentGuiHostInput.trackAgentProviderChatReady
@@ -496,6 +508,9 @@ function StandaloneAgentWindowPanelHosts({
 }): ReactNode {
   const { service: workspaceSettingsService } = useWorkspaceSettingsService();
   const workbenchHostService = useWorkspaceWorkbenchHostService();
+  const externalSessionImportEnabled = isWorkspaceWorkbenchLocalFeatureEnabled(
+    workbenchHostService.getRuntimeAccess()
+  );
   const settingsPanelRequest = useWorkspaceSettingsPanelRequest();
   const lastHandledSettingsRequestRef = useRef(
     settingsPanelRequest.requestSequence
@@ -519,12 +534,18 @@ function StandaloneAgentWindowPanelHosts({
   );
   const openExternalAgentImport = useCallback(
     (providers?: WorkspaceAgentProvider[]) => {
+      if (!externalSessionImportEnabled) {
+        return;
+      }
       setExternalImportWizardProviders(providers);
       setExternalImportWizardOpen(true);
     },
-    []
+    [externalSessionImportEnabled]
   );
   useEffect(() => {
+    if (!externalSessionImportEnabled) {
+      return;
+    }
     const openImportWizard = (): void => {
       openExternalAgentImport();
     };
@@ -538,7 +559,7 @@ function StandaloneAgentWindowPanelHosts({
         openImportWizard
       );
     };
-  }, [openExternalAgentImport]);
+  }, [externalSessionImportEnabled, openExternalAgentImport]);
   const selectWallpaper = useCallback(
     (wallpaperId: WorkspaceWallpaperId) => {
       workbenchHostService.writeWallpaperId(workspace.id, wallpaperId);
@@ -581,16 +602,20 @@ function StandaloneAgentWindowPanelHosts({
         selectedWallpaperID={selectedWallpaperID}
         workspace={workspace}
       />
-      <ExternalAgentSessionImportPrompt
-        workspaceId={workspace.id}
-        onOpenImport={openExternalAgentImport}
-      />
-      <ExternalAgentSessionImportWizard
-        initialProviders={externalImportWizardProviders}
-        open={externalImportWizardOpen}
-        workspace={workspace}
-        onOpenChange={setExternalImportWizardOpen}
-      />
+      {externalSessionImportEnabled ? (
+        <>
+          <ExternalAgentSessionImportPrompt
+            workspaceId={workspace.id}
+            onOpenImport={openExternalAgentImport}
+          />
+          <ExternalAgentSessionImportWizard
+            initialProviders={externalImportWizardProviders}
+            open={externalImportWizardOpen}
+            workspace={workspace}
+            onOpenChange={setExternalImportWizardOpen}
+          />
+        </>
+      ) : null}
       <AgentEnvPanel
         agentProviderStatusService={agentProviderStatusService}
         workspaceId={workspace.id}

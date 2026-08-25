@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-proxy
+  namespace: tutti-sandbox-v1
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: llm-proxy
+          env:
+            - name: LLM_RESPONSES_MODELS
+              value: gpt-5.6-terra,gpt-5.6-luna,gpt-5.6-sol,gpt-5.5,gpt-5.4,deepseek-v4-pro,deepseek-v4-flash,kimi-for-coding,kimi-for-coding-highspeed,k3,minimax-m3,glm-5.2,glm-5.1,glm-5,glm-5-turbo,glm-4.7,glm-4.6,glm-4.5,glm-4.5-air,doubao-seed-evolving
+            - name: LLM_MESSAGES_MODELS
+              value: gpt-5.6-terra,gpt-5.6-luna,gpt-5.6-sol,gpt-5.5,gpt-5.4,deepseek-v4-pro,deepseek-v4-flash,kimi-for-coding,kimi-for-coding-highspeed,k3,minimax-m3,glm-5.2,glm-5.1,glm-5,glm-5-turbo,glm-4.7,glm-4.6,glm-4.5,glm-4.5-air,doubao-seed-evolving
+            - name: NEW_API_BASE_URL
+              value: https://api.singularity-x.ai:9443
+            - name: NEW_API_EXCHANGE_URL
+              value: https://tutti-sandbox-new-api-token-exchange.enterprise-llm-proxy.svc:8443
+            - name: NEW_API_MTLS_CA_FILE
+              value: /run/tutti-new-api-exchange/ca.pem
+            - name: NEW_API_MTLS_CERT_FILE
+              value: /run/tutti-new-api-exchange/client-cert.pem
+            - name: NEW_API_MTLS_KEY_FILE
+              value: /run/tutti-new-api-exchange/client-key.pem
+            - name: NEW_API_RUNTIME_SESSION_ID
+              valueFrom:
+                secretKeyRef:
+                  name: tutti-sandbox-runtime
+                  key: new-api-exchange-runtime-session-id
+          volumeMounts:
+            - name: new-api-exchange-identity
+              mountPath: /run/tutti-new-api-exchange
+              readOnly: true
+      volumes:
+        - name: new-api-exchange-identity
+          secret:
+            secretName: tutti-sandbox-runtime
+            defaultMode: 288
+            items:
+              - key: new-api-exchange-ca.pem
+                path: ca.pem
+              - key: new-api-exchange-client-cert.pem
+                path: client-cert.pem
+              - key: new-api-exchange-client-key.pem
+                path: client-key.pem

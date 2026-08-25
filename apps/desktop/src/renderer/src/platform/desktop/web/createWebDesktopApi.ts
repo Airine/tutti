@@ -44,6 +44,8 @@ export function createWebDesktopApi(): DesktopApi {
     host: createWebHostApi(),
     platform: createWebPlatformApi(),
     runtime: createWebRuntimeApi(backendConfig),
+    runtimeMode: "local",
+    remoteCapabilities: [],
     update: createWebUpdateApi(),
     wallpaper: createWebWallpaperApi()
   };
@@ -117,7 +119,7 @@ function createWebWallpaperApi(): DesktopWallpaperApi {
 }
 
 function createWebRuntimeApi(
-  backendConfig: DesktopBackendConfig
+  backendConfig: Extract<DesktopBackendConfig, { mode: "local" }>
 ): DesktopRuntimeApi {
   return {
     getBackendConfig() {
@@ -134,6 +136,9 @@ function createWebRuntimeApi(
         providers: [],
         workspaceId: input.workspaceId
       });
+    },
+    reportAgentEnvironmentIssue() {
+      return Promise.resolve();
     },
     getTerminalStreamUrl(input) {
       const url = resolveWebSocketUrl(
@@ -389,12 +394,16 @@ function createWebUpdateApi(): DesktopUpdateApi {
   };
 }
 
-function resolveWebBackendConfig(): DesktopBackendConfig {
+function resolveWebBackendConfig(): Extract<
+  DesktopBackendConfig,
+  { mode: "local" }
+> {
   const baseUrl = readRequiredEnv("VITE_TUTTID_BASE_URL");
   const accessToken = readRequiredEnv("VITE_TUTTID_ACCESS_TOKEN");
   return {
     accessToken,
-    baseUrl
+    baseUrl,
+    mode: "local"
   };
 }
 
@@ -409,7 +418,7 @@ function readRequiredEnv(
 }
 
 function resolveWebSocketUrl(
-  backendConfig: DesktopBackendConfig,
+  backendConfig: Extract<DesktopBackendConfig, { mode: "local" }>,
   pathname: string
 ): URL {
   const url = new URL(pathname, backendConfig.baseUrl);

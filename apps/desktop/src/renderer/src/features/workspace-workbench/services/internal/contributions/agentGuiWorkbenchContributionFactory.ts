@@ -5,6 +5,7 @@ export const agentGuiWorkbenchContributionFactory: DesktopWorkbenchContributionF
   {
     id: "workspace-agent-gui",
     order: 25,
+    requiredRemoteCapability: "agent",
     create(context) {
       return createWorkspaceAgentGuiContribution({
         agentProviderStatusService: context.agentProviderStatusService,
@@ -30,6 +31,8 @@ export const agentGuiWorkbenchContributionFactory: DesktopWorkbenchContributionF
         reporterService: context.reporterService,
         richTextAtService: context.richTextAtService,
         runtimeApi: context.runtimeApi,
+        remoteCapabilities: context.remoteCapabilities,
+        runtimeMode: context.runtimeMode,
         workspaceAgentActivityService: context.workspaceAgentActivityService,
         workspaceFileManagerService: context.workspaceFileManagerService,
         workspaceUserProjectService: context.workspaceUserProjectService,

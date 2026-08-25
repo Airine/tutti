@@ -14,7 +14,6 @@ import {
   type TerminalWorkbenchIntent
 } from "@tutti-os/workspace-terminal/workbench";
 import type {
-  WorkbenchContribution,
   WorkbenchHostCloseDialogRequest,
   WorkbenchHostDockPopupItemInput,
   WorkbenchHostExternalStateSource,
@@ -47,6 +46,7 @@ import {
   resolveTerminalOpenedParams
 } from "./workspaceTerminalAnalytics.ts";
 import { defaultWorkspaceTerminalWorkbenchTypeId } from "./workspaceTerminalWorkbenchConstants.ts";
+import type { DesktopWorkbenchContribution } from "./workspaceWorkbenchContributionFactory.ts";
 
 export function createWorkspaceTerminalContribution(input: {
   appI18n: I18nRuntime<string>;
@@ -67,7 +67,7 @@ export function createWorkspaceTerminalContribution(input: {
   ) => ReactNode;
   runtimeApi: DesktopRuntimeApi;
   workspaceId: string;
-}): WorkbenchContribution {
+}): DesktopWorkbenchContribution {
   const previewStore = createWorkspaceTerminalPreviewStore();
   const terminalAnalytics = createTerminalSurfaceAnalytics({
     reporterService: input.reporterService
@@ -172,6 +172,7 @@ export function createWorkspaceTerminalContribution(input: {
 
   return {
     ...contribution,
+    dispose: terminalAdapter.dispose,
     dockEntries: contribution.dockEntries?.map((entry) =>
       entry.id === defaultWorkspaceTerminalWorkbenchTypeId
         ? {

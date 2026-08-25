@@ -72,6 +72,8 @@ packages/
   clients/
   configs/
   events/
+  execution/
+  sandbox/
   ui/
   workbench/
   workspace/
@@ -80,8 +82,13 @@ packages/
 Rules:
 
 - organize packages by responsibility, not by language alone
-- use `clients/*` for domain-specific client access
+- use `clients/*` for domain-specific client access and narrow client-side
+  transport runtimes
 - use `events/*` for schema-first shared business event protocol contracts, validators, and generated transport metadata that multiple hosts consume
+- use `execution/*` for protocol-neutral, scope-aware process and PTY execution contracts shared by Agent, terminal, and other daemon domains
+- use `sandbox/*` for portable enterprise assignment metadata, lifecycle,
+  policy, and audit contracts; private control-plane and deployment logic stay
+  in their private owners
 - use `browser/*` for reusable browser/workbench node mechanics that are shared by desktop hosts without carrying product-specific bridge methods
 - use `configs/*` for shared engineering configuration
 - use `ui/*` for shared frontend foundation packages such as visual-system boundaries, host-agnostic React hooks, and host-agnostic i18n runtime support
@@ -101,8 +108,17 @@ Rules:
 - packaging helpers
 - generation entrypoints
 - validation or maintenance scripts
+- explicitly non-production protocol simulations used by repository checks
+- explicitly non-production experience-PoC launchers whose privileged/runtime
+  boundary and evidence limits are documented next to the fixture
 
 Core product behavior should not permanently live in ad hoc scripts when it belongs in a first-class application or service.
+Protocol simulations under `tools/` must state their trust and transport
+limitations and must not be imported as a product control plane, Gateway,
+identity provider, runner, or signing service.
+Experience fixtures under `tools/` must keep generated state below `.tmp`, use
+only synthetic inputs, and must not be described as production isolation or
+deployed acceptance merely because their static checks pass.
 
 ### `docs/`
 
@@ -185,6 +201,13 @@ Client packages provide domain-specific access helpers for consumers.
 
 They should remain focused, named by responsibility, and free of hidden business rules.
 
+Current transport package:
+
+- `packages/clients/event-stream-core`: catalog-agnostic client connection,
+  heartbeat, reconnect, frame, and subscription lifecycle for typed business
+  event streams; concrete catalogs, endpoint authorization, and product policy
+  remain injected by domain clients
+
 ### `packages/events/*`
 
 Event packages define shared business event protocol boundaries.
@@ -198,6 +221,25 @@ Rules:
 - keep schema-first source files in the package and keep those files as the only shared source of truth for business event topics
 - keep generated TypeScript exports narrow and protocol-oriented
 - keep WebSocket lifecycle management, daemon orchestration, and renderer feature behavior outside `events/*`
+
+### `packages/execution/*`
+
+Execution packages define cross-domain process and PTY boundaries.
+
+Current package:
+
+- `packages/execution/backend`: stdlib-only Go contracts for scoped process and
+  PTY start/attach, input, resize, signal, stop, replay, and exit behavior
+
+Rules:
+
+- keep the contract protocol-neutral and free of Agent, workspace, enterprise,
+  gRPC, and local-OS dependencies
+- treat scope and purpose values as policy inputs, not authorization decisions
+- keep Local execution adapters, runner transports, Git workflows, provider
+  mutation policy, and assignment authorization in their owning modules
+- separate startup negotiation context from the durable process/PTY lifetime
+  context so request cancellation cannot orphan or prematurely stop execution
 
 ### `packages/browser/*`
 
@@ -357,6 +399,27 @@ Host reuse model:
    into the host.
 4. Keep product-specific wording, shell integration, and user-facing host
    behaviors in the consuming host.
+
+### `packages/sandbox/*`
+
+Sandbox packages define portable enterprise sandbox contracts that may be shared
+with desktop clients or internal tooling without publishing private control
+plane implementation details.
+
+Current packages:
+
+- `packages/sandbox/assignment-contracts`: TypeScript assignment lifecycle,
+  policy, runtime-session, and audit-correlation contracts.
+
+Rules:
+
+- keep private Gateway/control-plane services, OIDC/RBAC enforcement, runner
+  mTLS transports, Kubernetes/KubeVirt orchestration, GitLab broker logic,
+  Vault/JuiceFS/New API credentials, and deployment-specific authorization out
+  of `packages/sandbox/*`
+- keep host-specific adapters in the owning app or service; sandbox packages
+  should expose portable metadata contracts and deterministic state-machine
+  helpers only
 
 ## Adding New Directories
 

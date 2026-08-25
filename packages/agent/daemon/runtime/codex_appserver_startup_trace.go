@@ -20,12 +20,16 @@ type codexAppServerStartupTrace struct {
 	path      string
 }
 
-func newCodexAppServerStartupTrace(session Session) *codexAppServerStartupTrace {
+func newCodexAppServerStartupTrace(session Session, allowHostTrace bool) *codexAppServerStartupTrace {
 	settings := session.SettingsValue()
+	path := ""
+	if allowHostTrace {
+		path = codexAppServerStartupTracePath()
+	}
 	trace := &codexAppServerStartupTrace{
 		startedAt: time.Now(),
 		session:   session,
-		path:      codexAppServerStartupTracePath(),
+		path:      path,
 	}
 	trace.Log("start.begin", map[string]any{
 		"permission_mode_id": session.PermissionModeID,
@@ -36,12 +40,21 @@ func newCodexAppServerStartupTrace(session Session) *codexAppServerStartupTrace 
 	return trace
 }
 
-func newCodexAppServerTurnTrace(session Session, turnID string, metadata map[string]any) *codexAppServerStartupTrace {
+func newCodexAppServerTurnTrace(
+	session Session,
+	turnID string,
+	metadata map[string]any,
+	allowHostTrace bool,
+) *codexAppServerStartupTrace {
 	settings := session.SettingsValue()
+	path := ""
+	if allowHostTrace {
+		path = codexAppServerStartupTracePath()
+	}
 	trace := &codexAppServerStartupTrace{
 		startedAt: time.Now(),
 		session:   session,
-		path:      codexAppServerStartupTracePath(),
+		path:      path,
 	}
 	fields := map[string]any{
 		"turn_id":            strings.TrimSpace(turnID),
